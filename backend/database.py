@@ -28,6 +28,29 @@ def ensure_schema() -> None:
                 "countdown VARCHAR(128) NOT NULL DEFAULT ''"
             )
         )
+        user_columns = [
+            ("primary_music_service", "VARCHAR(32)"),
+            ("listening_song_title", "VARCHAR(512)"),
+            ("listening_artist_name", "VARCHAR(512)"),
+            ("listening_artwork_url", "TEXT"),
+            ("listening_is_playing", "BOOLEAN"),
+            ("listening_progress_ms", "INTEGER"),
+            ("listening_duration_ms", "INTEGER"),
+            ("listening_progress_snapshot_ms", "BIGINT"),
+            ("listening_updated_at", "TIMESTAMPTZ"),
+        ]
+        for col, col_type in user_columns:
+            conn.execute(
+                text(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {col} {col_type}")
+            )
+        # Epoch-ms timestamps exceed INTEGER; widen columns created before BIGINT.
+        conn.execute(
+            text(
+                "ALTER TABLE users "
+                "ALTER COLUMN listening_progress_snapshot_ms TYPE BIGINT "
+                "USING listening_progress_snapshot_ms::BIGINT"
+            )
+        )
 
 
 def get_db():

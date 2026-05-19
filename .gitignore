@@ -12,3 +12,5 @@ backend/*.py[cod]
 # Secrets anywhere in the tree
 .env
 **/.env
+backend/secrets/
+**/*.p8

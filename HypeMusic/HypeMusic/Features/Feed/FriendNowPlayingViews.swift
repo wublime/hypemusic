@@ -1,9 +1,12 @@
+import MusicKit
 import SwiftUI
 
 struct SpinningRecordView: View {
     var isPlaying: Bool
-    /// HTTPS URL for album or track artwork (shown on the spinning label).
+    /// Artwork URL from the API (`https://` or `musicKit://` for Apple Music library tracks).
     var artworkURL: String
+    /// Live MusicKit artwork when `artworkURL` is a device-local `musicKit://` link.
+    var fallbackArtwork: MusicKit.Artwork? = nil
     /// 0...1 fraction through the track; drawn as a static ring around the vinyl (does not spin).
     var progressFraction: Double?
     private let diameter: CGFloat = 240
@@ -30,7 +33,7 @@ struct SpinningRecordView: View {
                     .rotationEffect(.degrees(-90))
             }
 
-            TimelineView(.animation(minimumInterval: isPlaying ? 1 / 60 : 1, paused: false)) { context in
+            TimelineView(.animation(minimumInterval: isPlaying ? 1 / 30 : 1, paused: false)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 let cycle: Double = 12
                 let degrees = isPlaying ? (t.truncatingRemainder(dividingBy: cycle) / cycle) * 360 : 0
@@ -64,9 +67,18 @@ struct SpinningRecordView: View {
                         Circle()
                             .fill(Color(hexString: "#1C1C1E"))
 
-                        artworkDiskLayer
-                            .frame(width: labelDiameter, height: labelDiameter)
-                            .clipShape(Circle())
+                        RecordLabelArtwork(
+                            urlString: artworkURL,
+                            usesFallbackArtwork: fallbackArtwork != nil
+                        ) {
+                            FeedArtworkView(
+                                urlString: artworkURL,
+                                fallbackArtwork: fallbackArtwork
+                            )
+                        }
+                        .equatable()
+                        .frame(width: labelDiameter, height: labelDiameter)
+                        .clipShape(Circle())
                     }
                     .frame(width: labelDiameter, height: labelDiameter)
                     .overlay(
@@ -93,51 +105,20 @@ struct SpinningRecordView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isPlaying ? "Now playing, spinning record" : "Paused record")
     }
+}
 
-    @ViewBuilder
-    private var artworkDiskLayer: some View {
-        if let url = validArtworkURL(artworkURL) {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .failure:
-                    artworkPlaceholder
-                case .empty:
-                    ZStack {
-                        artworkPlaceholder
-                        ProgressView()
-                            .tint(.white)
-                    }
-                @unknown default:
-                    artworkPlaceholder
-                }
-            }
-        } else {
-            artworkPlaceholder
-        }
+/// Artwork content that only reloads when the URL or fallback flag changes — not every animation frame.
+private struct RecordLabelArtwork<Content: View>: View, Equatable {
+    let urlString: String
+    let usesFallbackArtwork: Bool
+    @ViewBuilder let content: () -> Content
+
+    static func == (lhs: RecordLabelArtwork, rhs: RecordLabelArtwork) -> Bool {
+        lhs.urlString == rhs.urlString && lhs.usesFallbackArtwork == rhs.usesFallbackArtwork
     }
 
-    private var artworkPlaceholder: some View {
-        ZStack {
-            LinearGradient(
-                colors: [Color(hexString: "#2C2C2E"), Color(hexString: "#1A1A1C")],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            Image(systemName: "music.note")
-                .font(.system(size: 36, weight: .semibold))
-                .foregroundColor(.gray.opacity(0.6))
-        }
-    }
-
-    private func validArtworkURL(_ string: String) -> URL? {
-        guard let url = URL(string: string), !string.isEmpty else { return nil }
-        let scheme = url.scheme?.lowercased() ?? ""
-        guard scheme == "https" || scheme == "http" else { return nil }
-        return url
+    var body: some View {
+        content()
     }
 }
 

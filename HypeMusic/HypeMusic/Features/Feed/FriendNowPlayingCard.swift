@@ -1,3 +1,4 @@
+import MusicKit
 import SwiftUI
 
 // MARK: - Fire reaction (shared by reel + compact layouts)
@@ -53,6 +54,8 @@ struct FireButton: View {
 struct FriendNowPlayingCard: View {
     let entry: FriendNowPlaying
     var onFireTapped: () -> Void
+    /// Passed for the signed-in user's row when Apple Music is the feed source.
+    var liveArtwork: MusicKit.Artwork? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
@@ -81,6 +84,7 @@ struct FriendNowPlayingCard: View {
                 SpinningRecordView(
                     isPlaying: entry.isPlaying,
                     artworkURL: entry.artworkURL,
+                    fallbackArtwork: liveArtwork,
                     progressFraction: entry.progressFraction(at: context.date)
                 )
             }

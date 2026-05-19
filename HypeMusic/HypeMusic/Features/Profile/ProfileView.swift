@@ -60,6 +60,7 @@ struct ProfileView: View {
         }
         .sheet(isPresented: $showMusicServices) {
             MusicServicesConnectSheet()
+                .environmentObject(auth)
         }
         .sheet(isPresented: $showThemes) {
             ThemeSettingsSheet()
@@ -97,6 +98,12 @@ struct ProfileView: View {
                     badge(label: "Apple Music", connected: user?.apple_music_connected ?? false)
                 }
                 .padding(.top, 2)
+                if let pref = user?.primary_music_service,
+                   (user?.spotify_connected == true) && (user?.apple_music_connected == true) {
+                    Text("Feed: \(pref == "spotify" ? "Spotify" : "Apple Music")")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(palette.secondaryText(for: colorScheme))
+                }
             }
             Spacer()
         }

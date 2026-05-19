@@ -95,6 +95,7 @@ struct AppUser: Codable, Equatable {
     let onboarding_complete: Bool
     let spotify_connected: Bool
     let apple_music_connected: Bool
+    let primary_music_service: String?
 }
 
 struct AppleAuthRequest: Codable {
@@ -112,6 +113,7 @@ struct UpdateUserRequest: Codable {
     var username: String?
     var favorite_genres: [String]?
     var onboarding_complete: Bool?
+    var primary_music_service: String?
 }
 
 struct CheckUsernameResponse: Codable {
@@ -126,6 +128,22 @@ struct SpotifyExchangeRequest: Codable {
 
 struct SpotifyExchangeResponse: Codable {
     let connected: Bool
+}
+
+struct AppleMusicDeveloperTokenResponse: Codable {
+    let token: String
+}
+
+struct AppleMusicConnectRequest: Codable {
+    let music_user_token: String
+}
+
+struct AppleMusicConnectResponse: Codable {
+    let connected: Bool
+}
+
+struct ListeningUpdateResponse: Codable {
+    let ok: Bool
 }
 
 struct DropRequestCreateBody: Codable {
@@ -330,6 +348,35 @@ struct API {
         return try await request(
             method: "POST",
             path: "/auth/spotify/exchange",
+            token: token,
+            body: body
+        )
+    }
+
+    func fetchAppleMusicDeveloperToken(token: String) async throws -> String {
+        let response: AppleMusicDeveloperTokenResponse = try await request(
+            method: "GET",
+            path: "/auth/apple-music/developer-token",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+        return response.token
+    }
+
+    func connectAppleMusic(token: String, musicUserToken: String) async throws -> AppleMusicConnectResponse {
+        let body = AppleMusicConnectRequest(music_user_token: musicUserToken)
+        return try await request(
+            method: "POST",
+            path: "/auth/apple-music/connect",
+            token: token,
+            body: body
+        )
+    }
+
+    func postListeningSnapshot(token: String, body: ListeningSnapshotPayload) async throws {
+        let _: ListeningUpdateResponse = try await request(
+            method: "POST",
+            path: "/users/me/listening",
             token: token,
             body: body
         )

@@ -6,7 +6,7 @@ struct FriendNowPlaying: Identifiable, Equatable {
     var username: String
     var songTitle: String
     var artistName: String
-    /// Album / track artwork; shown on the spinning vinyl (HTTPS URL from API).
+    /// Album / track artwork URL from the API (`https://` or device-local `musicKit://`).
     var artworkURL: String
     var isPlaying: Bool
     var fireCount: Int

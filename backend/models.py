@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, func, text
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -67,6 +67,20 @@ class User(Base):
     )
     spotify_refresh_token: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     apple_music_user_token: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # "spotify" | "apple_music" when both are linked; auto-set when only one is linked.
+    primary_music_service: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    listening_song_title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    listening_artist_name: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    listening_artwork_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    listening_is_playing: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    listening_progress_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    listening_duration_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    listening_progress_snapshot_ms: Mapped[Optional[int]] = mapped_column(
+        BigInteger, nullable=True
+    )
+    listening_updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

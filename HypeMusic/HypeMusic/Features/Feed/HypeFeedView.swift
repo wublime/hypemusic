@@ -1,3 +1,4 @@
+import MusicKit
 import SwiftUI
 
 struct HypeFeedView: View {
@@ -5,6 +6,7 @@ struct HypeFeedView: View {
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
+    @State private var feedLiveArtwork: MusicKit.Artwork?
 
     private var items: [FriendNowPlaying] { networkManager.friendFeed }
 
@@ -34,8 +36,18 @@ struct HypeFeedView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: auth.accessToken) {
+            refreshFeedLiveArtwork()
             await networkManager.fetchFriendFeed(accessToken: auth.accessToken)
+            AppleMusicPlaybackPublisher.shared.startIfNeeded(auth: auth)
             await pollFeedWhileVisible()
+            AppleMusicPlaybackPublisher.shared.stop()
+            feedLiveArtwork = nil
+        }
+        .onChange(of: auth.currentUser?.primary_music_service) { _, _ in
+            AppleMusicPlaybackPublisher.shared.startIfNeeded(auth: auth)
+        }
+        .onChange(of: auth.currentUser?.apple_music_connected) { _, _ in
+            AppleMusicPlaybackPublisher.shared.startIfNeeded(auth: auth)
         }
     }
 
@@ -45,7 +57,7 @@ struct HypeFeedView: View {
             Image(systemName: "waveform.path")
                 .font(.system(size: 40, weight: .light))
                 .foregroundColor(palette.accent.opacity(0.7))
-            Text("Sign in and connect Spotify\nto see your live playback.")
+            Text("Sign in and connect Spotify or Apple Music\nto see your live playback.")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundColor(palette.secondaryText(for: colorScheme))
                 .multilineTextAlignment(.center)
@@ -54,10 +66,25 @@ struct HypeFeedView: View {
         .frame(width: width, height: height)
     }
 
-    /// Refreshes Spotify-backed rows every few seconds while this view’s task runs.
+    private func liveArtwork(for entry: FriendNowPlaying) -> MusicKit.Artwork? {
+        guard entry.id == auth.currentUser?.id else { return nil }
+        return feedLiveArtwork
+    }
+
+    private func refreshFeedLiveArtwork() {
+        guard auth.currentUser?.effectiveFeedService == .appleMusic,
+              let item = SystemMusicPlayer.shared.queue.currentEntry?.item,
+              case .song(let song) = item else {
+            feedLiveArtwork = nil
+            return
+        }
+        feedLiveArtwork = song.artwork
+    }
+
     private func pollFeedWhileVisible() async {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
+            refreshFeedLiveArtwork()
             await networkManager.fetchFriendFeed(accessToken: auth.accessToken)
         }
     }
@@ -71,7 +98,7 @@ struct HypeFeedView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 0) {
                     ForEach(items) { entry in
-                        FriendNowPlayingCard(entry: entry) {
+                        FriendNowPlayingCard(entry: entry, liveArtwork: liveArtwork(for: entry)) {
                             Task {
                                 await networkManager.toggleFireReaction(
                                     forFriendId: entry.id,
@@ -90,7 +117,7 @@ struct HypeFeedView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 0) {
                     ForEach(items) { entry in
-                        FriendNowPlayingCard(entry: entry) {
+                        FriendNowPlayingCard(entry: entry, liveArtwork: liveArtwork(for: entry)) {
                             Task {
                                 await networkManager.toggleFireReaction(
                                     forFriendId: entry.id,

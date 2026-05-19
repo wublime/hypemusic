@@ -140,6 +140,22 @@ final class AuthManager: ObservableObject {
         await refreshMe()
     }
 
+    func connectAppleMusic() async throws {
+        try await AppleMusicConnect.connect(auth: self)
+    }
+
+    func setPreferredMusicService(_ service: String) async throws {
+        guard let token = accessToken else { throw APIError.unauthorized("Not signed in") }
+        let body = UpdateUserRequest(
+            username: nil,
+            favorite_genres: nil,
+            onboarding_complete: nil,
+            primary_music_service: service
+        )
+        let user = try await API.shared.updateMe(token: token, body: body)
+        applyUser(user)
+    }
+
     func signOut() {
         KeychainHelper.deleteToken()
         accessToken = nil

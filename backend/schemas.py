@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -23,6 +23,7 @@ class UserOut(BaseModel):
     onboarding_complete: bool = False
     spotify_connected: bool = False
     apple_music_connected: bool = False
+    primary_music_service: Optional[str] = None
     created_at: datetime
 
 
@@ -36,6 +37,7 @@ def user_to_out(u: User) -> UserOut:
         onboarding_complete=u.onboarding_complete,
         spotify_connected=u.spotify_refresh_token is not None,
         apple_music_connected=u.apple_music_user_token is not None,
+        primary_music_service=u.primary_music_service,
         created_at=u.created_at,
     )
 
@@ -60,6 +62,7 @@ class UpdateUserIn(BaseModel):
     username: Optional[str] = Field(default=None, pattern=USERNAME_PATTERN)
     favorite_genres: Optional[list[str]] = None
     onboarding_complete: Optional[bool] = None
+    primary_music_service: Optional[Literal["spotify", "apple_music"]] = None
 
 
 class SpotifyExchangeIn(BaseModel):
@@ -70,6 +73,32 @@ class SpotifyExchangeIn(BaseModel):
 
 class SpotifyExchangeOut(BaseModel):
     connected: bool
+
+
+class AppleMusicDeveloperTokenOut(BaseModel):
+    token: str
+
+
+class AppleMusicConnectIn(BaseModel):
+    music_user_token: str
+
+
+class AppleMusicConnectOut(BaseModel):
+    connected: bool
+
+
+class ListeningUpdateIn(BaseModel):
+    song_title: str
+    artist_name: str
+    artwork_url: str = ""
+    is_playing: bool
+    progress_ms: Optional[int] = None
+    duration_ms: Optional[int] = None
+    progress_snapshot_ms: Optional[int] = None
+
+
+class ListeningUpdateOut(BaseModel):
+    ok: bool = True
 
 
 class CheckUsernameOut(BaseModel):

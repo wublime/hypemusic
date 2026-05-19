@@ -1,8 +1,16 @@
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Load backend/.env before any module reads os.environ at import time.
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
 import os
 import re
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 import httpx
 import uvicorn
@@ -10,19 +18,31 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from apple_music import mint_developer_token
 from auth import create_app_jwt, get_current_user, verify_apple_identity_token
 from database import Base, engine, ensure_schema, get_db
 from models import DropRequest, Release, User  # noqa: F401  (models registered on Base)
+from music_service import (
+    apply_primary_after_connect,
+    effective_music_service,
+    user_has_apple_music,
+    user_has_spotify,
+)
 from schemas import (
     AlbumOut,
     AppleAuthIn,
     AppleAuthOut,
+    AppleMusicConnectIn,
+    AppleMusicConnectOut,
+    AppleMusicDeveloperTokenOut,
     DevAuthIn,
     ArtistOut,
     CheckUsernameOut,
     DropRequestAdminOut,
     DropRequestCreateIn,
     DropRequestCreatedOut,
+    ListeningUpdateIn,
+    ListeningUpdateOut,
     SongOut,
     SpotifyExchangeIn,
     SpotifyExchangeOut,
@@ -38,6 +58,8 @@ from spotify_user import (
     refresh_user_access_token,
 )
 
+LISTENING_STALE_SECONDS = 45
+
 # Per ``friend_id`` (``str`` user UUID) fire counts. Solo dev: only your row appears;
 # when you add friends, any authenticated user can react to any listed ``user_id``.
 NOW_PLAYING_REACTIONS: dict[str, dict[str, int | bool]] = {}
@@ -50,9 +72,190 @@ def _reaction_row(friend_id: str) -> dict[str, int | bool]:
 
 
 def _utc_timestamp() -> str:
-    from datetime import datetime, timezone
-
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _connect_prompt_feed_row(user: User) -> list[dict]:
+    spotify = user_has_spotify(user)
+    apple = user_has_apple_music(user)
+    if spotify and apple and effective_music_service(user) is None:
+        return [
+            _feed_row(
+                user,
+                song_title="Choose your music service",
+                artist_name="Open Profile → Music services and pick Spotify or Apple Music",
+                artwork_url="",
+                is_playing=False,
+                progress_ms=None,
+                duration_ms=None,
+                progress_snapshot_ms=None,
+            )
+        ]
+    if not spotify and not apple:
+        return [
+            _feed_row(
+                user,
+                song_title="Connect a music service",
+                artist_name="Open Profile → Music services to link Spotify or Apple Music",
+                artwork_url="",
+                is_playing=False,
+                progress_ms=None,
+                duration_ms=None,
+                progress_snapshot_ms=None,
+            )
+        ]
+    return [
+        _feed_row(
+            user,
+            song_title="Connect your preferred service",
+            artist_name="Link the service you chose in Profile → Music services",
+            artwork_url="",
+            is_playing=False,
+            progress_ms=None,
+            duration_ms=None,
+            progress_snapshot_ms=None,
+        )
+    ]
+
+
+def _feed_from_listening_snapshot(user: User) -> list[dict]:
+    updated = user.listening_updated_at
+    if updated is None:
+        return [
+            _feed_row(
+                user,
+                song_title="Nothing playing",
+                artist_name="Start a track in Apple Music on this device",
+                artwork_url="",
+                is_playing=False,
+                progress_ms=0,
+                duration_ms=0,
+                progress_snapshot_ms=int(time.time() * 1000),
+            )
+        ]
+    now = datetime.now(timezone.utc)
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    age = (now - updated).total_seconds()
+    if age > LISTENING_STALE_SECONDS:
+        return [
+            _feed_row(
+                user,
+                song_title="Nothing playing",
+                artist_name="Start a track in Apple Music on this device",
+                artwork_url="",
+                is_playing=False,
+                progress_ms=0,
+                duration_ms=0,
+                progress_snapshot_ms=int(time.time() * 1000),
+            )
+        ]
+
+    snap = user.listening_progress_snapshot_ms
+    if snap is None or snap <= 0:
+        snap = int(time.time() * 1000)
+
+    return [
+        _feed_row(
+            user,
+            song_title=user.listening_song_title or "Unknown track",
+            artist_name=user.listening_artist_name or "Unknown artist",
+            artwork_url=user.listening_artwork_url or "",
+            is_playing=bool(user.listening_is_playing),
+            progress_ms=user.listening_progress_ms,
+            duration_ms=user.listening_duration_ms,
+            progress_snapshot_ms=snap,
+        )
+    ]
+
+
+def _spotify_feed_rows(user: User, db: Session) -> list[dict]:
+    if not user.spotify_refresh_token:
+        return _connect_prompt_feed_row(user)
+
+    try:
+        access, new_refresh = refresh_user_access_token(user.spotify_refresh_token)
+        if new_refresh:
+            user.spotify_refresh_token = new_refresh
+            db.commit()
+    except HTTPException as exc:
+        if exc.status_code == 503:
+            raise
+        return [
+            _feed_row(
+                user,
+                song_title="Reconnect Spotify",
+                artist_name="We couldn’t refresh your Spotify session — open Profile and link again.",
+                artwork_url="",
+                is_playing=False,
+                progress_ms=None,
+                duration_ms=None,
+                progress_snapshot_ms=None,
+            )
+        ]
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Spotify token failed: {e}")
+
+    body, status = fetch_currently_playing(access)
+    if status == 401:
+        return [
+            _feed_row(
+                user,
+                song_title="Reconnect Spotify",
+                artist_name="Your session expired — link again from Profile",
+                artwork_url="",
+                is_playing=False,
+                progress_ms=None,
+                duration_ms=None,
+                progress_snapshot_ms=None,
+            )
+        ]
+
+    if body is None:
+        if status == 204:
+            now_ms = int(time.time() * 1000)
+            return [
+                _feed_row(
+                    user,
+                    song_title="Nothing playing",
+                    artist_name="Start a track in Spotify on this phone",
+                    artwork_url="",
+                    is_playing=False,
+                    progress_ms=0,
+                    duration_ms=0,
+                    progress_snapshot_ms=now_ms,
+                )
+            ]
+        return [
+            _feed_row(
+                user,
+                song_title="Couldn’t reach Spotify",
+                artist_name="Check your connection and try again",
+                artwork_url="",
+                is_playing=False,
+                progress_ms=None,
+                duration_ms=None,
+                progress_snapshot_ms=None,
+            )
+        ]
+
+    parsed = parse_currently_playing_payload(body)
+    snap = int(parsed.get("progress_snapshot_ms") or 0)
+    if snap <= 0:
+        snap = int(time.time() * 1000)
+
+    return [
+        _feed_row(
+            user,
+            song_title=str(parsed["song_title"]),
+            artist_name=str(parsed["artist_name"]),
+            artwork_url=str(parsed["artwork_url"]),
+            is_playing=bool(parsed["is_playing"]),
+            progress_ms=int(parsed["progress_ms"]),
+            duration_ms=int(parsed["duration_ms"]),
+            progress_snapshot_ms=snap,
+        )
+    ]
 
 
 def _feed_row(
@@ -184,107 +387,14 @@ def get_feed_now_playing(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Live Hype Feed row for the signed-in user (Spotify currently playing)."""
+    """Live Hype Feed row for the signed-in user (Spotify poll or Apple snapshot)."""
     db.refresh(current_user)
-    if not current_user.spotify_refresh_token:
-        return [
-            _feed_row(
-                current_user,
-                song_title="Connect Spotify",
-                artist_name="Open Profile → Music services to link your account",
-                artwork_url="",
-                is_playing=False,
-                progress_ms=None,
-                duration_ms=None,
-                progress_snapshot_ms=None,
-            )
-        ]
-
-    try:
-        access, new_refresh = refresh_user_access_token(current_user.spotify_refresh_token)
-        if new_refresh:
-            current_user.spotify_refresh_token = new_refresh
-            db.commit()
-    except HTTPException as exc:
-        # Missing server config must surface; Spotify refresh failures become feed UX,
-        # not a generic 502 for the whole tab.
-        if exc.status_code == 503:
-            raise
-        return [
-            _feed_row(
-                current_user,
-                song_title="Reconnect Spotify",
-                artist_name="We couldn’t refresh your Spotify session — open Profile and link again.",
-                artwork_url="",
-                is_playing=False,
-                progress_ms=None,
-                duration_ms=None,
-                progress_snapshot_ms=None,
-            )
-        ]
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Spotify token failed: {e}")
-
-    body, status = fetch_currently_playing(access)
-    if status == 401:
-        return [
-            _feed_row(
-                current_user,
-                song_title="Reconnect Spotify",
-                artist_name="Your session expired — link again from Profile",
-                artwork_url="",
-                is_playing=False,
-                progress_ms=None,
-                duration_ms=None,
-                progress_snapshot_ms=None,
-            )
-        ]
-
-    if body is None:
-        if status == 204:
-            now_ms = int(time.time() * 1000)
-            return [
-                _feed_row(
-                    current_user,
-                    song_title="Nothing playing",
-                    artist_name="Start a track in Spotify on this phone",
-                    artwork_url="",
-                    is_playing=False,
-                    progress_ms=0,
-                    duration_ms=0,
-                    progress_snapshot_ms=now_ms,
-                )
-            ]
-        return [
-            _feed_row(
-                current_user,
-                song_title="Couldn’t reach Spotify",
-                artist_name="Check your connection and try again",
-                artwork_url="",
-                is_playing=False,
-                progress_ms=None,
-                duration_ms=None,
-                progress_snapshot_ms=None,
-            )
-        ]
-
-    parsed = parse_currently_playing_payload(body)
-    snap = int(parsed.get("progress_snapshot_ms") or 0)
-    if snap <= 0:
-        snap = int(time.time() * 1000)
-
-    return [
-        _feed_row(
-            current_user,
-            song_title=str(parsed["song_title"]),
-            artist_name=str(parsed["artist_name"]),
-            artwork_url=str(parsed["artwork_url"]),
-            is_playing=bool(parsed["is_playing"]),
-            progress_ms=int(parsed["progress_ms"]),
-            duration_ms=int(parsed["duration_ms"]),
-            progress_snapshot_ms=snap,
-        )
-    ]
+    service = effective_music_service(current_user)
+    if service is None:
+        return _connect_prompt_feed_row(current_user)
+    if service == "apple_music":
+        return _feed_from_listening_snapshot(current_user)
+    return _spotify_feed_rows(current_user, db)
 
 
 @app.post("/feed/now-playing/{friend_id}/react")
@@ -384,6 +494,20 @@ def update_me(
     if body.onboarding_complete is not None:
         current_user.onboarding_complete = body.onboarding_complete
 
+    if body.primary_music_service is not None:
+        pref = body.primary_music_service
+        if pref == "spotify" and not user_has_spotify(current_user):
+            raise HTTPException(
+                status_code=422,
+                detail="Connect Spotify before setting it as your preferred service",
+            )
+        if pref == "apple_music" and not user_has_apple_music(current_user):
+            raise HTTPException(
+                status_code=422,
+                detail="Connect Apple Music before setting it as your preferred service",
+            )
+        current_user.primary_music_service = pref
+
     db.commit()
     db.refresh(current_user)
     return user_to_out(current_user)
@@ -429,8 +553,60 @@ def spotify_exchange(
         raise HTTPException(status_code=400, detail="No refresh token in Spotify response")
 
     current_user.spotify_refresh_token = refresh
+    apply_primary_after_connect(current_user, "spotify")
     db.commit()
+    db.refresh(current_user)
     return SpotifyExchangeOut(connected=True)
+
+
+@app.get("/auth/apple-music/developer-token", response_model=AppleMusicDeveloperTokenOut)
+def apple_music_developer_token(
+    current_user: User = Depends(get_current_user),
+):
+    _ = current_user
+    return AppleMusicDeveloperTokenOut(token=mint_developer_token())
+
+
+@app.post("/auth/apple-music/connect", response_model=AppleMusicConnectOut)
+def apple_music_connect(
+    body: AppleMusicConnectIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    token = body.music_user_token.strip()
+    if not token:
+        raise HTTPException(status_code=422, detail="music_user_token is required")
+    current_user.apple_music_user_token = token
+    apply_primary_after_connect(current_user, "apple_music")
+    db.commit()
+    return AppleMusicConnectOut(connected=True)
+
+
+@app.post("/users/me/listening", response_model=ListeningUpdateOut)
+def update_listening_snapshot(
+    body: ListeningUpdateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if effective_music_service(current_user) != "apple_music":
+        raise HTTPException(
+            status_code=422,
+            detail="Listening snapshots are only accepted when Apple Music is your preferred service",
+        )
+    now = datetime.now(timezone.utc)
+    snap = body.progress_snapshot_ms
+    if snap is None or snap <= 0:
+        snap = int(time.time() * 1000)
+    current_user.listening_song_title = body.song_title.strip() or "Unknown track"
+    current_user.listening_artist_name = body.artist_name.strip() or "Unknown artist"
+    current_user.listening_artwork_url = body.artwork_url
+    current_user.listening_is_playing = body.is_playing
+    current_user.listening_progress_ms = body.progress_ms
+    current_user.listening_duration_ms = body.duration_ms
+    current_user.listening_progress_snapshot_ms = snap
+    current_user.listening_updated_at = now
+    db.commit()
+    return ListeningUpdateOut()
 
 
 # ---------------------------------------------------------------------------

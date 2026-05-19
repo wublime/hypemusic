@@ -17,6 +17,8 @@ struct ReviewCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
+    private var isPerfectScore: Bool { post.score >= 10.0 }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             // Header: Album + artist + score badge
@@ -56,6 +58,20 @@ struct ReviewCard: View {
         .padding(16)
         .background(palette.card(for: colorScheme))
         .cornerRadius(12)
+        .overlay {
+            if isPerfectScore {
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(palette.accent.opacity(0.85), lineWidth: 1.5)
+            }
+        }
+        .shadow(
+            color: isPerfectScore ? palette.accent.opacity(colorScheme == .dark ? 0.55 : 0.35) : .clear,
+            radius: isPerfectScore ? 14 : 0
+        )
+        .shadow(
+            color: isPerfectScore ? palette.accent.opacity(colorScheme == .dark ? 0.25 : 0.15) : .clear,
+            radius: isPerfectScore ? 28 : 0
+        )
     }
 }
 
@@ -123,5 +139,8 @@ struct ReviewCard_Previews: PreviewProvider {
 
 let mockReviewPosts: [ReviewPost] = [
     .init(albumTitle: "DAMN.", artist: "Kendrick Lamar", body: "Wow. This album hits different every single time. Pure storytelling from start to finish.", score: 9.0, username: "wubezaa", views: 420, likes: 12, comments: 30),
-    .init(albumTitle: "2014 Forest Hills Drive", artist: "J. Cole", body: "I love this one — one of the most authentic rap albums of the decade — no features, no filler.", score: 9.8, username: "ztamri", views: 446, likes: 27, comments: 19)
+    .init(albumTitle: "2014 Forest Hills Drive", artist: "J. Cole", body: "I love this one — one of the most authentic rap albums of the decade — no features, no filler.", score: 9.8, username: "ztamri", views: 446, likes: 27, comments: 19),
+    .init(albumTitle: "To Pimp a Butterfly", artist: "Kendrick Lamar", body: "A masterpiece. Jazz, funk, and poetry woven into something that still feels urgent a decade later.", score: 10.0, username: "vinylmaya", views: 892, likes: 104, comments: 41),
+    .init(albumTitle: "Blonde", artist: "Frank Ocean", body: "Sparse and intimate — every listen reveals another layer. The sequencing is unreal.", score: 9.4, username: "nightdrive", views: 318, likes: 44, comments: 12),
+    .init(albumTitle: "IGOR", artist: "Tyler, The Creator", body: "Heartbreak as synth-pop. Weird, gorgeous, and somehow his most accessible record.", score: 8.7, username: "groovebox", views: 201, likes: 18, comments: 7)
 ]

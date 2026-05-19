@@ -11,6 +11,32 @@ struct HomeView: View {
     private var accent: Color { palette.accent }
 
     var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    droppingThisWeekSection
+                }
+
+                Section {
+                    reviewsSection
+                } header: {
+                    reviewsPinnedHeader
+                }
+            }
+        }
+        .refreshable {
+            await networkManager.fetchReleases()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(isPresented: $showRequestDropSheet) {
+            RequestDropSheet()
+                .environmentObject(auth)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var droppingThisWeekSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
                 Text("DROPPING THIS WEEK")
@@ -53,38 +79,37 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 16)
             }
-            .refreshable {
-                await networkManager.fetchReleases()
-            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .frame(height: 210)
+        }
+        .padding(.top, 20)
+        .padding(.bottom, 8)
+    }
 
+    private var reviewsPinnedHeader: some View {
+        VStack(alignment: .leading, spacing: 12) {
             Text("RECENT REVIEWS")
                 .font(.system(size: 11, weight: .black))
                 .tracking(1.5)
                 .foregroundColor(palette.secondaryText(for: colorScheme))
                 .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 2)
-            
+
             HypeToggle(discoveryFriendsMode: $discoveryFriendsMode)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 8) {
-                    ForEach(mockReviewPosts) { post in
-                        ReviewCard(post: post)
-                    }
-                }
                 .padding(.horizontal, 16)
-                .padding(.top, 2)
-            }
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.background(for: colorScheme))
+    }
 
-            Spacer()
+    private var reviewsSection: some View {
+        LazyVStack(spacing: 8) {
+            ForEach(mockReviewPosts) { post in
+                ReviewCard(post: post)
+            }
         }
-        .padding(.top, 20)
-        .sheet(isPresented: $showRequestDropSheet) {
-            RequestDropSheet()
-                .environmentObject(auth)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 24)
     }
 }
