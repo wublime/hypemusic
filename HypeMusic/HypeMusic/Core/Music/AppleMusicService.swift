@@ -62,6 +62,10 @@ struct ListeningSnapshotPayload: Encodable {
     let progress_ms: Int?
     let duration_ms: Int?
     let progress_snapshot_ms: Int64?
+    let source_track_id: String?
+    let isrc: String?
+    let preview_url: String?
+    let album_title: String?
 }
 
 /// Reads `SystemMusicPlayer` and POSTs snapshots when Apple Music powers the feed.
@@ -116,7 +120,11 @@ final class AppleMusicPlaybackPublisher {
                     is_playing: true,
                     progress_ms: progressMs,
                     duration_ms: nil,
-                    progress_snapshot_ms: nowMs
+                    progress_snapshot_ms: nowMs,
+                    source_track_id: nil,
+                    isrc: nil,
+                    preview_url: nil,
+                    album_title: nil
                 )
             }
             return ListeningSnapshotPayload(
@@ -126,7 +134,11 @@ final class AppleMusicPlaybackPublisher {
                 is_playing: false,
                 progress_ms: 0,
                 duration_ms: 0,
-                progress_snapshot_ms: nowMs
+                progress_snapshot_ms: nowMs,
+                source_track_id: nil,
+                isrc: nil,
+                preview_url: nil,
+                album_title: nil
             )
         }
 
@@ -134,6 +146,7 @@ final class AppleMusicPlaybackPublisher {
         case .song(let song):
             let durationMs = song.duration.map { Int($0 * 1000) }
             let artworkURL = Self.resolveArtworkURL(for: song)
+            let catalog = Self.catalogFields(from: song)
             return ListeningSnapshotPayload(
                 song_title: song.title,
                 artist_name: song.artistName,
@@ -141,7 +154,11 @@ final class AppleMusicPlaybackPublisher {
                 is_playing: isPlaying,
                 progress_ms: progressMs,
                 duration_ms: durationMs,
-                progress_snapshot_ms: nowMs
+                progress_snapshot_ms: nowMs,
+                source_track_id: catalog.sourceTrackID,
+                isrc: catalog.isrc,
+                preview_url: catalog.previewURL,
+                album_title: catalog.albumTitle
             )
         default:
             return ListeningSnapshotPayload(
@@ -151,9 +168,30 @@ final class AppleMusicPlaybackPublisher {
                 is_playing: isPlaying,
                 progress_ms: progressMs,
                 duration_ms: nil,
-                progress_snapshot_ms: nowMs
+                progress_snapshot_ms: nowMs,
+                source_track_id: nil,
+                isrc: nil,
+                preview_url: nil,
+                album_title: nil
             )
         }
+    }
+
+    private struct TrackCatalogFields {
+        var sourceTrackID: String?
+        var isrc: String?
+        var previewURL: String?
+        var albumTitle: String?
+    }
+
+    private static func catalogFields(from song: MKSong) -> TrackCatalogFields {
+        let previewURL = song.previewAssets?.first?.url?.absoluteString
+        return TrackCatalogFields(
+            sourceTrackID: song.id.rawValue,
+            isrc: song.isrc,
+            previewURL: previewURL,
+            albumTitle: song.albumTitle
+        )
     }
 
     /// Returns HTTPS when available; otherwise a `musicKit://` URL for on-device rendering.
@@ -176,6 +214,13 @@ extension AppUser {
     enum FeedMusicService: String {
         case spotify
         case appleMusic = "apple_music"
+
+        var displayName: String {
+            switch self {
+            case .spotify: return "Spotify"
+            case .appleMusic: return "Apple Music"
+            }
+        }
     }
 
     /// Matches backend `effective_music_service`.

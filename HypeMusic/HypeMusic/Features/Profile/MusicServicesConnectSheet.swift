@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Link Spotify / Apple Music and choose which powers the Hype Feed when both are connected.
+/// Link Spotify and Apple Music. Feed source preference lives under Profile → Hype Feed preference.
 struct MusicServicesConnectSheet: View {
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.dismiss) private var dismiss
@@ -9,7 +9,6 @@ struct MusicServicesConnectSheet: View {
 
     @State private var isWorking = false
     @State private var errorMessage: String?
-    @State private var preferredSelection: String = "spotify"
 
     private var user: AppUser? { auth.currentUser }
 
@@ -17,25 +16,19 @@ struct MusicServicesConnectSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("Link a music account so friends can see what you are playing on the Hype Feed. When both are connected, pick which service powers your feed.")
+                    Text("Link Spotify or Apple Music so friends can see your live playback on the Hype Feed.")
                         .font(.system(size: 14, weight: .regular))
                         .foregroundColor(palette.secondaryText(for: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if user?.needsPreferredServiceChoice == true {
-                        preferredServiceSection
-                    } else if let pref = user?.primary_music_service {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundColor(palette.accent)
-                            Text("Hype Feed uses \(pref == "spotify" ? "Spotify" : "Apple Music")")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(palette.primaryText(for: colorScheme))
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(palette.card(for: colorScheme))
-                        .cornerRadius(12)
+                    if user?.spotify_connected == true, user?.apple_music_connected == true {
+                        Text("Both are linked — set which one powers your feed under Profile → Hype Feed preference.")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(palette.secondaryText(for: colorScheme))
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(palette.card(for: colorScheme))
+                            .cornerRadius(12)
                     }
 
                     connectButton(
@@ -74,43 +67,7 @@ struct MusicServicesConnectSheet: View {
             .toolbarBackground(palette.background(for: colorScheme), for: .navigationBar)
             .toolbarColorScheme(colorScheme, for: .navigationBar)
             .disabled(isWorking)
-            .onAppear {
-                preferredSelection = user?.primary_music_service ?? "spotify"
-            }
         }
-    }
-
-    private var preferredServiceSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Preferred for Hype Feed")
-                .font(.system(size: 15, weight: .bold))
-                .foregroundColor(palette.primaryText(for: colorScheme))
-            Text("You have both services linked. Choose which one we use for your live playback.")
-                .font(.system(size: 13))
-                .foregroundColor(palette.secondaryText(for: colorScheme))
-
-            Picker("Preferred service", selection: $preferredSelection) {
-                Text("Spotify").tag("spotify")
-                Text("Apple Music").tag("apple_music")
-            }
-            .pickerStyle(.segmented)
-
-            Button {
-                savePreferred()
-            } label: {
-                Text("Save preference")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundColor(.black)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(palette.accent)
-                    .cornerRadius(10)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.card(for: colorScheme))
-        .cornerRadius(12)
     }
 
     private func connectButton(
@@ -152,7 +109,6 @@ struct MusicServicesConnectSheet: View {
             switch result {
             case .success:
                 errorMessage = nil
-                preferredSelection = auth.currentUser?.primary_music_service ?? preferredSelection
             case .failure(let err):
                 errorMessage = err.localizedDescription
             }
@@ -168,7 +124,6 @@ struct MusicServicesConnectSheet: View {
                 await MainActor.run {
                     isWorking = false
                     errorMessage = nil
-                    preferredSelection = auth.currentUser?.primary_music_service ?? preferredSelection
                 }
             } catch {
                 await MainActor.run {
@@ -179,22 +134,4 @@ struct MusicServicesConnectSheet: View {
         }
     }
 
-    private func savePreferred() {
-        errorMessage = nil
-        isWorking = true
-        Task {
-            do {
-                try await auth.setPreferredMusicService(preferredSelection)
-                await MainActor.run {
-                    isWorking = false
-                    errorMessage = nil
-                }
-            } catch {
-                await MainActor.run {
-                    isWorking = false
-                    errorMessage = error.localizedDescription
-                }
-            }
-        }
-    }
 }

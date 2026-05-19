@@ -53,9 +53,11 @@ struct FireButton: View {
 
 struct FriendNowPlayingCard: View {
     let entry: FriendNowPlaying
-    var onFireTapped: () -> Void
     /// Passed for the signed-in user's row when Apple Music is the feed source.
     var liveArtwork: MusicKit.Artwork? = nil
+    /// Shown on your row when Spotify or Apple Music powers the feed.
+    var musicService: AppUser.FeedMusicService? = nil
+    var onFireTapped: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
@@ -67,18 +69,24 @@ struct FriendNowPlayingCard: View {
         VStack(spacing: 18) {
             Spacer(minLength: 0)
 
-            HStack(spacing: 6) {
-                Image(systemName: "person.crop.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundColor(palette.accent.opacity(0.9))
-                Text(entry.username)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(palette.accent)
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundColor(palette.accent.opacity(0.9))
+                    Text(entry.username)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(palette.accent)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(palette.card(for: colorScheme))
+                .clipShape(Capsule())
+
+                if let musicService {
+                    MusicServiceBadge(service: musicService)
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(palette.card(for: colorScheme))
-            .clipShape(Capsule())
 
             TimelineView(.animation(minimumInterval: progressTimelineInterval, paused: false)) { context in
                 SpinningRecordView(

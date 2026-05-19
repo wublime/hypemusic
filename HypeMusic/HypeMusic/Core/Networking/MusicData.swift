@@ -79,6 +79,12 @@ struct FriendNowPlayingDTO: Codable {
     let progress_ms: Int?
     let duration_ms: Int?
     let progress_snapshot_ms: Int64?
+    /// `spotify` or `apple_music` when the row is backed by a linked service.
+    let music_source: String?
+    let source_track_id: String?
+    let isrc: String?
+    let preview_url: String?
+    let album_title: String?
 }
 
 struct FireReactResponse: Codable {
@@ -120,6 +126,33 @@ struct CheckUsernameResponse: Codable {
     let available: Bool
 }
 
+/// `GET /users/search` — find people by username prefix.
+struct UserSearchResult: Codable, Identifiable, Equatable {
+    let id: String
+    let username: String
+    let avatar_url: String?
+    /// `none`, `pending_outgoing`, `pending_incoming`, or `friends`
+    let friendship_status: String
+}
+
+struct FriendRequestDTO: Codable, Identifiable, Equatable {
+    let id: Int
+    let requester_id: String
+    let requester_username: String?
+    let requester_avatar_url: String?
+    let created_at: String
+    let status: String
+}
+
+struct FriendRequestCreateBody: Codable {
+    let username: String
+}
+
+struct FriendRequestActionResponse: Codable {
+    let ok: Bool
+    let status: String
+}
+
 struct SpotifyExchangeRequest: Codable {
     let code: String
     let code_verifier: String
@@ -155,6 +188,30 @@ struct DropRequestCreateBody: Codable {
 struct DropRequestCreatedResponse: Codable {
     let id: Int
     let message: String
+}
+
+struct ReviewDTO: Codable {
+    let id: Int
+    let user_id: String
+    let username: String?
+    let spotify_album_id: String
+    let album_title: String
+    let artist_name: String
+    let image_url: String?
+    let release_date: String
+    let score: Double
+    let body: String
+    let created_at: String
+}
+
+struct ReviewCreateBody: Codable {
+    let spotify_album_id: String
+    let album_title: String
+    let artist_name: String
+    let image_url: String?
+    let release_date: String
+    let score: Double
+    let body: String
 }
 
 /// Matches `/api/search/albums` JSON. Keyed off `spotify_id` so SwiftUI
@@ -319,6 +376,55 @@ struct API {
         try await searchEntity(path: "/api/search/songs", query: query)
     }
 
+    func searchUsers(token: String, query: String) async throws -> [UserSearchResult] {
+        var components = URLComponents(
+            url: APIConfig.baseURL.appendingPathComponent("/users/search"),
+            resolvingAgainstBaseURL: false
+        )!
+        components.queryItems = [URLQueryItem(name: "q", value: query)]
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await send(req)
+    }
+
+    func sendFriendRequest(token: String, username: String) async throws -> FriendRequestDTO {
+        let body = FriendRequestCreateBody(username: username)
+        return try await request(
+            method: "POST",
+            path: "/friends/requests",
+            token: token,
+            body: body
+        )
+    }
+
+    func fetchIncomingFriendRequests(token: String) async throws -> [FriendRequestDTO] {
+        try await request(
+            method: "GET",
+            path: "/friends/requests/incoming",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func acceptFriendRequest(token: String, requestId: Int) async throws -> FriendRequestActionResponse {
+        try await request(
+            method: "POST",
+            path: "/friends/requests/\(requestId)/accept",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func declineFriendRequest(token: String, requestId: Int) async throws -> FriendRequestActionResponse {
+        try await request(
+            method: "POST",
+            path: "/friends/requests/\(requestId)/decline",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
     /// Shared GET helper for the three search endpoints. Centralised so we
     /// only have one place to add caching, auth, telemetry, etc. later.
     private func searchEntity<R: Decodable>(path: String, query: String) async throws -> [R] {
@@ -380,6 +486,33 @@ struct API {
             token: token,
             body: body
         )
+    }
+
+    func fetchReviews(limit: Int = 50) async throws -> [ReviewDTO] {
+        var components = URLComponents(
+            url: APIConfig.baseURL.appendingPathComponent("/reviews"),
+            resolvingAgainstBaseURL: false
+        )!
+        components.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+        return try await send(req)
+    }
+
+    func fetchMyReviews(token: String, limit: Int = 50) async throws -> [ReviewDTO] {
+        var components = URLComponents(
+            url: APIConfig.baseURL.appendingPathComponent("/reviews/me"),
+            resolvingAgainstBaseURL: false
+        )!
+        components.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await send(req)
+    }
+
+    func createReview(token: String, body: ReviewCreateBody) async throws -> ReviewDTO {
+        try await request(method: "POST", path: "/reviews", token: token, body: body)
     }
 
     func submitDropRequest(
@@ -457,6 +590,19 @@ struct API {
 class NetworkManager: ObservableObject {
     @Published var releases: [ReleaseResponse] = []
     @Published var friendFeed: [FriendNowPlaying] = []
+    @Published var reviews: [ReviewPost] = []
+    @Published var isLoadingReviews = false
+
+    func fetchReviews() async {
+        isLoadingReviews = true
+        defer { isLoadingReviews = false }
+        do {
+            let decoded = try await API.shared.fetchReviews()
+            reviews = decoded.map { ReviewPost(dto: $0) }
+        } catch {
+            print("Error fetching reviews: \(error)")
+        }
+    }
 
     func fetchReleases() async {
         var req = URLRequest(url: APIConfig.baseURL.appendingPathComponent("/releases"))

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ContentView: View {
+    @EnvironmentObject private var auth: AuthManager
     @StateObject private var networkManager = NetworkManager()
     @State private var selectedTab = 0
     @State private var discoveryFriendsMode = 0
@@ -24,6 +25,7 @@ struct ContentView: View {
                         HypeFeedView(networkManager: networkManager)
                     case 3:
                         AlertsView()
+                            .environmentObject(auth)
                     case 4:
                         ProfileView()
                     default:
@@ -44,10 +46,15 @@ struct ContentView: View {
                 )
             }
             .task {
-                await networkManager.fetchReleases()
+                async let releases: Void = networkManager.fetchReleases()
+                async let reviews: Void = networkManager.fetchReviews()
+                _ = await (releases, reviews)
             }
             .sheet(isPresented: $showSearchSheet) {
-                SearchView()
+                SearchView(onReviewPosted: {
+                    Task { await networkManager.fetchReviews() }
+                })
+                .environmentObject(auth)
             }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -65,7 +72,8 @@ struct ContentView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarBackground(homeToolbarBackgroundVisibility, for: .navigationBar)
+            .toolbarBackground(palette.background(for: colorScheme), for: .navigationBar)
             .toolbarColorScheme(colorScheme, for: .navigationBar)
         }
     }
@@ -77,6 +85,11 @@ struct ContentView: View {
         case 4: return "profile"
         default: return "hype"
         }
+    }
+
+    /// Opaque bar on Home so pinned review headers don't show through the title row.
+    private var homeToolbarBackgroundVisibility: Visibility {
+        selectedTab == 0 ? .visible : .hidden
     }
 }
 

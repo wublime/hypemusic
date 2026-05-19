@@ -112,25 +112,55 @@ class SpotifyService:
             return {}
 
         clamped_limit = max(1, min(int(limit), self.SEARCH_MAX_LIMIT))
-        token = self.get_access_token()
-        with httpx.Client(timeout=10.0) as client:
-            resp = client.get(
-                f"{SPOTIFY_API_BASE}/search",
-                headers={"Authorization": f"Bearer {token}"},
-                params={"q": query, "type": type_, "limit": clamped_limit},
-            )
+        last_error: str | None = None
 
-        if resp.status_code == 401:
-            # Token revoked/expired server-side: clear cache so the next call
-            # mints a fresh one. Bubble up as 502 so the client retries.
-            self._invalidate_token()
-            raise HTTPException(status_code=502, detail="Spotify auth expired")
-        if resp.status_code != 200:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Spotify search failed: {resp.text}",
-            )
-        return resp.json()
+        for attempt in range(3):
+            token = self.get_access_token()
+            try:
+                with httpx.Client(timeout=20.0) as client:
+                    resp = client.get(
+                        f"{SPOTIFY_API_BASE}/search",
+                        headers={"Authorization": f"Bearer {token}"},
+                        params={"q": query, "type": type_, "limit": clamped_limit},
+                    )
+            except httpx.TimeoutException:
+                last_error = "Spotify search timed out"
+                time.sleep(0.25 * (attempt + 1))
+                continue
+            except httpx.HTTPError as exc:
+                last_error = f"Spotify search network error: {exc}"
+                time.sleep(0.25 * (attempt + 1))
+                continue
+
+            if resp.status_code == 401:
+                self._invalidate_token()
+                last_error = "Spotify auth expired"
+                continue
+
+            if resp.status_code in (502, 503, 504):
+                detail = (resp.text or "").strip() or f"HTTP {resp.status_code}"
+                last_error = f"Spotify search failed: {detail}"
+                time.sleep(0.35 * (attempt + 1))
+                continue
+
+            if resp.status_code != 200:
+                detail = (resp.text or "").strip() or f"HTTP {resp.status_code}"
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Spotify search failed: {detail}",
+                )
+
+            try:
+                return resp.json()
+            except ValueError:
+                last_error = "Spotify returned invalid JSON"
+                time.sleep(0.25 * (attempt + 1))
+                continue
+
+        raise HTTPException(
+            status_code=502,
+            detail=last_error or "Spotify search failed",
+        )
 
     def search_albums(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         """Search Spotify for albums. Returns simplified
@@ -138,7 +168,11 @@ class SpotifyService:
         """
         payload = self._call_search(query, "album", limit)
         items = payload.get("albums", {}).get("items", []) if payload else []
-        return [self._simplify_album(item) for item in items]
+        return [
+            self._simplify_album(item)
+            for item in items
+            if isinstance(item, dict)
+        ]
 
     def search_artists(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         """Search Spotify for artists. Returns simplified
@@ -146,7 +180,11 @@ class SpotifyService:
         """
         payload = self._call_search(query, "artist", limit)
         items = payload.get("artists", {}).get("items", []) if payload else []
-        return [self._simplify_artist(item) for item in items]
+        return [
+            self._simplify_artist(item)
+            for item in items
+            if isinstance(item, dict)
+        ]
 
     def search_songs(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         """Search Spotify for tracks (we surface them as "songs").
@@ -156,7 +194,11 @@ class SpotifyService:
         """
         payload = self._call_search(query, "track", limit)
         items = payload.get("tracks", {}).get("items", []) if payload else []
-        return [self._simplify_song(item) for item in items]
+        return [
+            self._simplify_song(item)
+            for item in items
+            if isinstance(item, dict)
+        ]
 
     # ------------------------------------------------------------------
     # Item-shape helpers
@@ -167,9 +209,9 @@ class SpotifyService:
         artists = item.get("artists") or []
         artist = ", ".join(a.get("name", "") for a in artists) or "Unknown"
         images = item.get("images") or []
-        # Spotify returns largest image first; fall back to None for the
-        # rare unreleased album with no artwork.
-        image_url = images[0]["url"] if images else None
+        image_url = None
+        if images and isinstance(images[0], dict):
+            image_url = images[0].get("url")
         return {
             "name": item.get("name", ""),
             "artist": artist,
@@ -181,7 +223,9 @@ class SpotifyService:
     @staticmethod
     def _simplify_artist(item: dict[str, Any]) -> dict[str, Any]:
         images = item.get("images") or []
-        image_url = images[0]["url"] if images else None
+        image_url = None
+        if images and isinstance(images[0], dict):
+            image_url = images[0].get("url")
         followers = (item.get("followers") or {}).get("total")
         return {
             "name": item.get("name", ""),
@@ -197,8 +241,9 @@ class SpotifyService:
         artist = ", ".join(a.get("name", "") for a in artists) or "Unknown"
         album = item.get("album") or {}
         album_images = album.get("images") or []
-        # Tracks inherit their artwork from the album they belong to.
-        image_url = album_images[0]["url"] if album_images else None
+        image_url = None
+        if album_images and isinstance(album_images[0], dict):
+            image_url = album_images[0].get("url")
         return {
             "name": item.get("name", ""),
             "artist": artist,

@@ -95,6 +95,10 @@ class ListeningUpdateIn(BaseModel):
     progress_ms: Optional[int] = None
     duration_ms: Optional[int] = None
     progress_snapshot_ms: Optional[int] = None
+    source_track_id: Optional[str] = None
+    isrc: Optional[str] = None
+    preview_url: Optional[str] = None
+    album_title: Optional[str] = None
 
 
 class ListeningUpdateOut(BaseModel):
@@ -103,6 +107,37 @@ class ListeningUpdateOut(BaseModel):
 
 class CheckUsernameOut(BaseModel):
     available: bool
+
+
+class UserSearchOut(BaseModel):
+    id: UUID
+    username: str
+    avatar_url: Optional[str] = None
+    friendship_status: Literal["none", "pending_outgoing", "pending_incoming", "friends"]
+
+
+class FriendRequestCreateIn(BaseModel):
+    username: str = Field(min_length=3, max_length=20, pattern=USERNAME_PATTERN)
+
+
+class FriendRequestOut(BaseModel):
+    id: int
+    requester_id: UUID
+    requester_username: Optional[str] = None
+    requester_avatar_url: Optional[str] = None
+    created_at: datetime
+    status: str = "pending"
+
+
+class FriendOut(BaseModel):
+    id: UUID
+    username: str
+    avatar_url: Optional[str] = None
+
+
+class FriendRequestActionOut(BaseModel):
+    ok: bool = True
+    status: str = "accepted"
 
 
 class AlbumOut(BaseModel):
@@ -144,6 +179,44 @@ class SongOut(BaseModel):
     image_url: Optional[str] = None
     preview_url: Optional[str] = None
     duration_ms: int = 0
+
+
+class ReviewCreateIn(BaseModel):
+    spotify_album_id: str = Field(min_length=1, max_length=128)
+    album_title: str = Field(min_length=1, max_length=512)
+    artist_name: str = Field(min_length=1, max_length=512)
+    image_url: Optional[str] = Field(default=None, max_length=4096)
+    release_date: str = Field(default="", max_length=32)
+    score: float = Field(ge=0, le=10)
+    body: str = Field(min_length=1, max_length=20_000)
+
+
+class ReviewOut(BaseModel):
+    id: int
+    user_id: UUID
+    username: Optional[str] = None
+    spotify_album_id: str
+    album_title: str
+    artist_name: str
+    image_url: Optional[str] = None
+    release_date: str
+    score: float
+    body: str
+    created_at: datetime
+
+
+def normalize_review_score(score: float) -> float:
+    """0 and 10 are whole numbers; otherwise one decimal place."""
+    if score < 0 or score > 10:
+        raise ValueError("score must be between 0 and 10")
+    if score <= 0.05:
+        return 0.0
+    if score >= 9.95:
+        return 10.0
+    rounded = round(score, 1)
+    if abs(score - rounded) > 0.051:
+        raise ValueError("score allows one decimal place except 0 and 10")
+    return rounded
 
 
 class DropRequestCreateIn(BaseModel):

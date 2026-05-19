@@ -130,6 +130,25 @@ def parse_currently_playing_payload(payload: dict[str, Any]) -> dict[str, Any]:
             artwork_url = str(sorted_imgs[0].get("url", ""))
 
     duration_ms = int(item.get("duration_ms") or 0)
+    external_ids = item.get("external_ids")
+    isrc: Optional[str] = None
+    if isinstance(external_ids, dict):
+        raw_isrc = external_ids.get("isrc")
+        if raw_isrc:
+            isrc = str(raw_isrc).strip() or None
+
+    preview = item.get("preview_url")
+    preview_url = str(preview).strip() if preview else None
+
+    track_id = item.get("id")
+    source_track_id = str(track_id).strip() if track_id else None
+
+    album_title: Optional[str] = None
+    if isinstance(album, dict):
+        raw_album = album.get("name")
+        if raw_album:
+            album_title = str(raw_album).strip() or None
+
     return {
         "song_title": str(item.get("name") or "Unknown track"),
         "artist_name": artist_name,
@@ -138,4 +157,9 @@ def parse_currently_playing_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "progress_ms": int(payload.get("progress_ms") or 0),
         "duration_ms": duration_ms,
         "progress_snapshot_ms": int(payload.get("timestamp") or 0),
+        "music_source": "spotify",
+        "source_track_id": source_track_id,
+        "isrc": isrc,
+        "preview_url": preview_url,
+        "album_title": album_title,
     }

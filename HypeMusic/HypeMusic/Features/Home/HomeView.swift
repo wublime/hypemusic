@@ -7,25 +7,52 @@ struct HomeView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
     @State private var showRequestDropSheet = false
+    @State private var pinReviewsHeader = false
 
     private var accent: Color { palette.accent }
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                Section {
-                    droppingThisWeekSection
-                }
+            LazyVStack(spacing: 0) {
+                droppingThisWeekSection
 
-                Section {
-                    reviewsSection
-                } header: {
-                    reviewsPinnedHeader
-                }
+                reviewsPinnedHeader
+                    .opacity(pinReviewsHeader ? 0 : 1)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: ReviewsHeaderMinYKey.self,
+                                value: proxy.frame(in: .named("homeScroll")).minY
+                            )
+                        }
+                    }
+
+                reviewsSection
+            }
+            .coordinateSpace(name: "homeScroll")
+        }
+        .overlay(alignment: .top) {
+            if pinReviewsHeader {
+                reviewsPinnedHeader
+                    .transition(.opacity)
             }
         }
+        .onPreferenceChange(ReviewsHeaderMinYKey.self) { minY in
+            let shouldPin = minY < 0
+            if shouldPin != pinReviewsHeader {
+                pinReviewsHeader = shouldPin
+            }
+        }
+        .animation(.easeInOut(duration: 0.15), value: pinReviewsHeader)
         .refreshable {
-            await networkManager.fetchReleases()
+            async let releases: Void = networkManager.fetchReleases()
+            async let reviews: Void = networkManager.fetchReviews()
+            _ = await (releases, reviews)
+        }
+        .task {
+            if networkManager.reviews.isEmpty {
+                await networkManager.fetchReviews()
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $showRequestDropSheet) {
@@ -82,7 +109,7 @@ struct HomeView: View {
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .frame(height: 210)
         }
-        .padding(.top, 20)
+        .padding(.top, 8)
         .padding(.bottom, 8)
     }
 
@@ -100,16 +127,45 @@ struct HomeView: View {
         .padding(.top, 8)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.background(for: colorScheme))
+        .background {
+            VStack(spacing: 0) {
+                palette.background(for: colorScheme)
+                Rectangle()
+                    .fill(palette.listDivider(for: colorScheme))
+                    .frame(height: 0.5)
+            }
+        }
     }
 
     private var reviewsSection: some View {
         LazyVStack(spacing: 8) {
-            ForEach(mockReviewPosts) { post in
-                ReviewCard(post: post)
+            if networkManager.isLoadingReviews && networkManager.reviews.isEmpty {
+                ProgressView()
+                    .tint(palette.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 32)
+            } else if networkManager.reviews.isEmpty {
+                Text("No reviews yet — search an album and be the first.")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(palette.secondaryText(for: colorScheme))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+            } else {
+                ForEach(networkManager.reviews) { post in
+                    ReviewCard(post: post)
+                }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.bottom, 24)
+        .padding(.bottom, 32)
+    }
+}
+
+private struct ReviewsHeaderMinYKey: PreferenceKey {
+    static var defaultValue: CGFloat = .greatestFiniteMagnitude
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = min(value, nextValue())
     }
 }

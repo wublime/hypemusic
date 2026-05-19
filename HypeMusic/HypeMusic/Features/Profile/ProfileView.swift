@@ -5,10 +5,23 @@ struct ProfileView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
     @State private var showMusicServices = false
+    @State private var showHypeFeedSource = false
     @State private var showThemes = false
     @State private var showSignOutConfirm = false
 
     private var user: AppUser? { auth.currentUser }
+
+    private var bothMusicServicesConnected: Bool {
+        user?.spotify_connected == true && user?.apple_music_connected == true
+    }
+
+    private var hypeFeedPreferenceLabel: String {
+        switch user?.primary_music_service {
+        case "apple_music": return "Apple Music"
+        case "spotify": return "Spotify"
+        default: return "Choose preference"
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -26,6 +39,15 @@ struct ProfileView: View {
                 VStack(spacing: 10) {
                     profileRowButton(title: "Music services", systemImage: "music.note") {
                         showMusicServices = true
+                    }
+                    if bothMusicServicesConnected {
+                        profileRowButton(
+                            title: "Hype Feed preference",
+                            subtitle: hypeFeedPreferenceLabel,
+                            systemImage: "arrow.left.arrow.right"
+                        ) {
+                            showHypeFeedSource = true
+                        }
                     }
                     profileRowButton(title: "Themes", systemImage: "paintpalette") {
                         showThemes = true
@@ -60,6 +82,10 @@ struct ProfileView: View {
         }
         .sheet(isPresented: $showMusicServices) {
             MusicServicesConnectSheet()
+                .environmentObject(auth)
+        }
+        .sheet(isPresented: $showHypeFeedSource) {
+            HypeFeedPreferenceSheet()
                 .environmentObject(auth)
         }
         .sheet(isPresented: $showThemes) {
@@ -98,12 +124,6 @@ struct ProfileView: View {
                     badge(label: "Apple Music", connected: user?.apple_music_connected ?? false)
                 }
                 .padding(.top, 2)
-                if let pref = user?.primary_music_service,
-                   (user?.spotify_connected == true) && (user?.apple_music_connected == true) {
-                    Text("Feed: \(pref == "spotify" ? "Spotify" : "Apple Music")")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(palette.secondaryText(for: colorScheme))
-                }
             }
             Spacer()
         }
@@ -163,16 +183,28 @@ struct ProfileView: View {
         .cornerRadius(12)
     }
 
-    private func profileRowButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    private func profileRowButton(
+        title: String,
+        subtitle: String? = nil,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack {
                 Image(systemName: systemImage)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(palette.accent)
                     .frame(width: 28)
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(palette.primaryText(for: colorScheme))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(palette.primaryText(for: colorScheme))
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(palette.secondaryText(for: colorScheme))
+                    }
+                }
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))

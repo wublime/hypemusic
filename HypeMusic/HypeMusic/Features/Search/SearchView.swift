@@ -7,6 +7,7 @@ enum SearchScope: String, CaseIterable, Identifiable, Hashable {
     case artists
     case albums
     case songs
+    case users
 
     var id: String { rawValue }
 
@@ -15,6 +16,7 @@ enum SearchScope: String, CaseIterable, Identifiable, Hashable {
         case .artists: return "Artists"
         case .albums: return "Albums"
         case .songs: return "Songs"
+        case .users: return "Users"
         }
     }
 }
@@ -30,6 +32,7 @@ final class SpotifySearchViewModel: ObservableObject {
     @Published private(set) var artists: [Artist] = []
     @Published private(set) var albums: [Album] = []
     @Published private(set) var songs: [Song] = []
+    @Published private(set) var users: [UserSearchResult] = []
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var errorMessage: String?
 
@@ -41,31 +44,34 @@ final class SpotifySearchViewModel: ObservableObject {
         case .artists: return artists.isEmpty
         case .albums: return albums.isEmpty
         case .songs: return songs.isEmpty
+        case .users: return users.isEmpty
         }
     }
 
     /// Kick off a search. When `debounce` is true (the typical case for
     /// keystrokes), we wait 300ms and let any newer call cancel us; when
     /// false (tab-tap), we fire immediately so the new tab feels responsive.
-    func scheduleSearch(debounce: Bool = true) {
+    func scheduleSearch(debounce: Bool = true, accessToken: String?) {
         searchTask?.cancel()
         let snapshotQuery = query
         let snapshotScope = scope
+        let snapshotToken = accessToken
         searchTask = Task { [weak self] in
             if debounce {
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 if Task.isCancelled { return }
             }
-            await self?.runSearch(snapshotQuery, scope: snapshotScope)
+            await self?.runSearch(snapshotQuery, scope: snapshotScope, token: snapshotToken)
         }
     }
 
-    func runSearch(_ q: String, scope: SearchScope) async {
+    func runSearch(_ q: String, scope: SearchScope, token: String?) async {
         let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             artists = []
             albums = []
             songs = []
+            users = []
             errorMessage = nil
             return
         }
@@ -85,6 +91,14 @@ final class SpotifySearchViewModel: ObservableObject {
                 let result = try await API.shared.searchSongs(query: trimmed)
                 if Task.isCancelled { return }
                 songs = result
+            case .users:
+                guard let token, !token.isEmpty else {
+                    errorMessage = "Sign in to find people"
+                    return
+                }
+                let result = try await API.shared.searchUsers(token: token, query: trimmed)
+                if Task.isCancelled { return }
+                users = result
             }
             errorMessage = nil
         } catch {
@@ -119,13 +133,28 @@ final class SpotifySearchViewModel: ObservableObject {
         artists = []
         albums = []
         songs = []
+        users = []
         errorMessage = nil
+    }
+
+    func updateUserStatus(userId: String, status: String) {
+        guard let idx = users.firstIndex(where: { $0.id == userId }) else { return }
+        let old = users[idx]
+        users[idx] = UserSearchResult(
+            id: old.id,
+            username: old.username,
+            avatar_url: old.avatar_url,
+            friendship_status: status
+        )
     }
 }
 
 struct SearchView: View {
     @StateObject private var viewModel = SpotifySearchViewModel()
+    @EnvironmentObject private var auth: AuthManager
     @Environment(\.dismiss) private var dismiss
+    @State private var albumToReview: Album?
+    var onReviewPosted: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
     @FocusState private var queryFocused: Bool
@@ -156,6 +185,10 @@ struct SearchView: View {
                 }
             }
             .onAppear { queryFocused = true }
+            .sheet(item: $albumToReview) { album in
+                AlbumReviewSheet(album: album, onSubmitted: onReviewPosted)
+                    .environmentObject(auth)
+            }
         }
     }
 
@@ -165,14 +198,14 @@ struct SearchView: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .foregroundColor(palette.secondaryText(for: colorScheme))
-            TextField("artist, album, or song", text: $viewModel.query)
+            TextField(searchPlaceholder, text: $viewModel.query)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled(true)
                 .foregroundColor(palette.primaryText(for: colorScheme))
                 .focused($queryFocused)
                 .submitLabel(.search)
                 .onChange(of: viewModel.query) { _, _ in
-                    viewModel.scheduleSearch()
+                    viewModel.scheduleSearch(accessToken: auth.accessToken)
                 }
             if !viewModel.query.isEmpty {
                 Button {
@@ -194,14 +227,22 @@ struct SearchView: View {
         .padding(.bottom, 12)
     }
 
-    private var scopePicker: some View {
-        HStack(spacing: 8) {
-            ForEach(SearchScope.allCases) { scope in
-                scopeButton(for: scope)
-            }
-            Spacer(minLength: 0)
+    private var searchPlaceholder: String {
+        switch viewModel.scope {
+        case .users: return "search by username"
+        default: return "artist, album, or song"
         }
-        .padding(.horizontal, 16)
+    }
+
+    private var scopePicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(SearchScope.allCases) { scope in
+                    scopeButton(for: scope)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
         .padding(.bottom, 12)
     }
 
@@ -212,7 +253,7 @@ struct SearchView: View {
             viewModel.scope = scope
             // Tab tap is intentional — skip the debounce so the new pane
             // populates immediately.
-            viewModel.scheduleSearch(debounce: false)
+            viewModel.scheduleSearch(debounce: false, accessToken: auth.accessToken)
         } label: {
             Text(scope.label)
                 .font(.system(size: 13, weight: .bold))
@@ -248,6 +289,7 @@ struct SearchView: View {
             case .artists: artistList
             case .albums: albumGrid
             case .songs: songList
+            case .users: userList
             }
         }
     }
@@ -269,7 +311,9 @@ struct SearchView: View {
         ScrollView {
             LazyVGrid(columns: gridColumns, spacing: 12) {
                 ForEach(viewModel.albums) { album in
-                    AlbumSearchResultCard(album: album)
+                    AlbumSearchResultCard(album: album) {
+                        albumToReview = album
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -282,6 +326,25 @@ struct SearchView: View {
             LazyVStack(spacing: 0) {
                 ForEach(viewModel.songs) { song in
                     SongRow(song: song)
+                    Divider().background(palette.listDivider(for: colorScheme))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+        }
+    }
+
+    private var userList: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(viewModel.users) { user in
+                    UserSearchRow(
+                        user: user,
+                        accessToken: auth.accessToken,
+                        onStatusChange: { userId, status in
+                            viewModel.updateUserStatus(userId: userId, status: status)
+                        }
+                    )
                     Divider().background(palette.listDivider(for: colorScheme))
                 }
             }
@@ -307,17 +370,22 @@ struct SearchView: View {
         case .artists: return "person.2"
         case .albums: return "square.stack"
         case .songs: return "music.note.list"
+        case .users: return "person.crop.circle"
         }
     }
 
     private var emptyStateMessage: String {
         if viewModel.query.isEmpty {
-            return "search for an artist, album, or song"
+            switch viewModel.scope {
+            case .users: return "search for a username"
+            default: return "search for an artist, album, or song"
+            }
         }
         switch viewModel.scope {
         case .artists: return "no artists found"
         case .albums: return "no albums found"
         case .songs: return "no songs found"
+        case .users: return "no users found"
         }
     }
 
@@ -387,6 +455,7 @@ struct ArtistRow: View {
 /// `ReleaseCard` so the rest of the app feels consistent.
 struct AlbumSearchResultCard: View {
     let album: Album
+    var onReview: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
@@ -407,6 +476,19 @@ struct AlbumSearchResultCard: View {
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(palette.accent)
                         .padding(.top, 2)
+                }
+                if onReview != nil {
+                    Button(action: { onReview?() }) {
+                        Text("Review")
+                            .font(.system(size: 11, weight: .black))
+                            .foregroundColor(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(palette.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 8)
                 }
             }
             .padding(10)
@@ -497,6 +579,125 @@ struct SongRow: View {
     }
 }
 
+struct UserSearchRow: View {
+    let user: UserSearchResult
+    let accessToken: String?
+    var onStatusChange: (String, String) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.appPalette) private var palette
+    @State private var isWorking = false
+    @State private var actionError: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(palette.avatarPlaceholder(for: colorScheme))
+                .frame(width: 48, height: 48)
+                .overlay(
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 20))
+                        .foregroundColor(.gray)
+                )
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("@\(user.username)")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundColor(palette.primaryText(for: colorScheme))
+                if let actionError {
+                    Text(actionError)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.red)
+                        .lineLimit(2)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            friendActionButton
+        }
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private var friendActionButton: some View {
+        switch user.friendship_status {
+        case "friends":
+            Text("Friends")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(palette.secondaryText(for: colorScheme))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(palette.card(for: colorScheme))
+                .clipShape(Capsule())
+        case "pending_outgoing":
+            Text("Requested")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(palette.secondaryText(for: colorScheme))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(palette.card(for: colorScheme))
+                .clipShape(Capsule())
+        case "pending_incoming":
+            Text("Respond in Alerts")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(palette.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(palette.card(for: colorScheme))
+                .clipShape(Capsule())
+        default:
+            Button {
+                sendRequest()
+            } label: {
+                Group {
+                    if isWorking {
+                        ProgressView()
+                            .tint(.black)
+                    } else {
+                        Text("Add friend")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                }
+                .foregroundColor(.black)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(palette.accent)
+                .clipShape(Capsule())
+            }
+            .disabled(isWorking || accessToken == nil)
+        }
+    }
+
+    private func sendRequest() {
+        guard let token = accessToken else { return }
+        actionError = nil
+        isWorking = true
+        Task {
+            defer { isWorking = false }
+            do {
+                let response = try await API.shared.sendFriendRequest(token: token, username: user.username)
+                await MainActor.run {
+                    let status = response.status == "accepted" ? "friends" : "pending_outgoing"
+                    onStatusChange(user.id, status)
+                }
+            } catch {
+                await MainActor.run {
+                    let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    if msg.lowercased().contains("already sent") {
+                        onStatusChange(user.id, "pending_outgoing")
+                    } else if msg.lowercased().contains("already friends") {
+                        onStatusChange(user.id, "friends")
+                    } else {
+                        actionError = msg
+                    }
+                }
+            }
+        }
+    }
+}
+
 #Preview {
     SearchView()
+        .environmentObject(AuthManager())
 }

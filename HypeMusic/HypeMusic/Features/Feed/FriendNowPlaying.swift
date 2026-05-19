@@ -1,6 +1,6 @@
 import Foundation
 
-/// UI model for a Hype Feed row (Spotify now playing from the backend).
+/// UI model for a Hype Feed row (live now-playing from the backend).
 struct FriendNowPlaying: Identifiable, Equatable {
     let id: String
     var username: String
@@ -14,6 +14,13 @@ struct FriendNowPlaying: Identifiable, Equatable {
     var progressMs: Int?
     var durationMs: Int?
     var progressSnapshotMs: Int64?
+    /// Which service supplied this row (`spotify` / `apple_music`).
+    var musicSource: AppUser.FeedMusicService?
+    /// Provider-native track id (Spotify track id or Apple Music catalog id).
+    var sourceTrackID: String?
+    var isrc: String?
+    var previewURL: String?
+    var albumTitle: String?
 
     /// Smooth progress ring: extrapolates from Spotify snapshot when playing.
     func progressFraction(at date: Date) -> Double? {
@@ -45,6 +52,11 @@ extension FriendNowPlaying {
         progressMs = dto.progress_ms
         durationMs = dto.duration_ms
         progressSnapshotMs = dto.progress_snapshot_ms
+        musicSource = dto.music_source.flatMap { AppUser.FeedMusicService(rawValue: $0) }
+        sourceTrackID = dto.source_track_id
+        isrc = dto.isrc
+        previewURL = dto.preview_url
+        albumTitle = dto.album_title
     }
 }
 
@@ -61,7 +73,12 @@ extension FriendNowPlaying {
         didReact: false,
         progressMs: 45_000,
         durationMs: 220_000,
-        progressSnapshotMs: Int64(Date().timeIntervalSince1970 * 1000)
+        progressSnapshotMs: Int64(Date().timeIntervalSince1970 * 1000),
+        musicSource: .spotify,
+        sourceTrackID: "preview-track-id",
+        isrc: "USUM72210414",
+        previewURL: nil,
+        albumTitle: "UTOPIA"
     )
 }
 #endif

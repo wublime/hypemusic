@@ -21,7 +21,16 @@ from sqlalchemy.orm import Session
 from apple_music import mint_developer_token
 from auth import create_app_jwt, get_current_user, verify_apple_identity_token
 from database import Base, engine, ensure_schema, get_db
-from models import DropRequest, Release, User  # noqa: F401  (models registered on Base)
+from models import DropRequest, Friendship, Release, Review, User  # noqa: F401
+from friends_service import (
+    accept_request,
+    decline_request,
+    friendship_status_for,
+    list_accepted_friends,
+    list_incoming_requests,
+    search_users,
+    send_friend_request,
+)
 from music_service import (
     apply_primary_after_connect,
     effective_music_service,
@@ -41,13 +50,21 @@ from schemas import (
     DropRequestAdminOut,
     DropRequestCreateIn,
     DropRequestCreatedOut,
+    FriendOut,
+    FriendRequestActionOut,
+    FriendRequestCreateIn,
+    FriendRequestOut,
     ListeningUpdateIn,
     ListeningUpdateOut,
+    ReviewCreateIn,
+    ReviewOut,
     SongOut,
+    normalize_review_score,
     SpotifyExchangeIn,
     SpotifyExchangeOut,
     UpdateUserIn,
     UserOut,
+    UserSearchOut,
     USERNAME_PATTERN,
     user_to_out,
 )
@@ -75,7 +92,7 @@ def _utc_timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _connect_prompt_feed_row(user: User) -> list[dict]:
+def _connect_prompt_feed_row(user: User, *, viewer_id: uuid.UUID | None = None) -> list[dict]:
     spotify = user_has_spotify(user)
     apple = user_has_apple_music(user)
     if spotify and apple and effective_music_service(user) is None:
@@ -89,6 +106,7 @@ def _connect_prompt_feed_row(user: User) -> list[dict]:
                 progress_ms=None,
                 duration_ms=None,
                 progress_snapshot_ms=None,
+                viewer_id=viewer_id,
             )
         ]
     if not spotify and not apple:
@@ -102,6 +120,7 @@ def _connect_prompt_feed_row(user: User) -> list[dict]:
                 progress_ms=None,
                 duration_ms=None,
                 progress_snapshot_ms=None,
+                viewer_id=viewer_id,
             )
         ]
     return [
@@ -114,11 +133,12 @@ def _connect_prompt_feed_row(user: User) -> list[dict]:
             progress_ms=None,
             duration_ms=None,
             progress_snapshot_ms=None,
+            viewer_id=viewer_id,
         )
     ]
 
 
-def _feed_from_listening_snapshot(user: User) -> list[dict]:
+def _feed_from_listening_snapshot(user: User, *, viewer_id: uuid.UUID | None = None) -> list[dict]:
     updated = user.listening_updated_at
     if updated is None:
         return [
@@ -131,6 +151,8 @@ def _feed_from_listening_snapshot(user: User) -> list[dict]:
                 progress_ms=0,
                 duration_ms=0,
                 progress_snapshot_ms=int(time.time() * 1000),
+                music_source="apple_music",
+                viewer_id=viewer_id,
             )
         ]
     now = datetime.now(timezone.utc)
@@ -148,6 +170,8 @@ def _feed_from_listening_snapshot(user: User) -> list[dict]:
                 progress_ms=0,
                 duration_ms=0,
                 progress_snapshot_ms=int(time.time() * 1000),
+                music_source="apple_music",
+                viewer_id=viewer_id,
             )
         ]
 
@@ -165,13 +189,31 @@ def _feed_from_listening_snapshot(user: User) -> list[dict]:
             progress_ms=user.listening_progress_ms,
             duration_ms=user.listening_duration_ms,
             progress_snapshot_ms=snap,
+            viewer_id=viewer_id,
+            music_source="apple_music",
+            source_track_id=user.listening_source_track_id,
+            isrc=user.listening_isrc,
+            preview_url=user.listening_preview_url,
+            album_title=user.listening_album_title,
         )
     ]
 
 
-def _spotify_feed_rows(user: User, db: Session) -> list[dict]:
+def _now_playing_rows_for_user(
+    user: User, db: Session, *, viewer_id: uuid.UUID
+) -> list[dict]:
+    """Build feed row(s) for one user based on their linked music service."""
+    service = effective_music_service(user)
+    if service is None:
+        return _connect_prompt_feed_row(user, viewer_id=viewer_id)
+    if service == "apple_music":
+        return _feed_from_listening_snapshot(user, viewer_id=viewer_id)
+    return _spotify_feed_rows(user, db, viewer_id=viewer_id)
+
+
+def _spotify_feed_rows(user: User, db: Session, *, viewer_id: uuid.UUID | None = None) -> list[dict]:
     if not user.spotify_refresh_token:
-        return _connect_prompt_feed_row(user)
+        return _connect_prompt_feed_row(user, viewer_id=viewer_id)
 
     try:
         access, new_refresh = refresh_user_access_token(user.spotify_refresh_token)
@@ -191,6 +233,8 @@ def _spotify_feed_rows(user: User, db: Session) -> list[dict]:
                 progress_ms=None,
                 duration_ms=None,
                 progress_snapshot_ms=None,
+                music_source="spotify",
+                viewer_id=viewer_id,
             )
         ]
     except Exception as e:
@@ -208,6 +252,8 @@ def _spotify_feed_rows(user: User, db: Session) -> list[dict]:
                 progress_ms=None,
                 duration_ms=None,
                 progress_snapshot_ms=None,
+                music_source="spotify",
+                viewer_id=viewer_id,
             )
         ]
 
@@ -224,6 +270,8 @@ def _spotify_feed_rows(user: User, db: Session) -> list[dict]:
                     progress_ms=0,
                     duration_ms=0,
                     progress_snapshot_ms=now_ms,
+                    music_source="spotify",
+                    viewer_id=viewer_id,
                 )
             ]
         return [
@@ -236,6 +284,8 @@ def _spotify_feed_rows(user: User, db: Session) -> list[dict]:
                 progress_ms=None,
                 duration_ms=None,
                 progress_snapshot_ms=None,
+                music_source="spotify",
+                viewer_id=viewer_id,
             )
         ]
 
@@ -254,8 +304,29 @@ def _spotify_feed_rows(user: User, db: Session) -> list[dict]:
             progress_ms=int(parsed["progress_ms"]),
             duration_ms=int(parsed["duration_ms"]),
             progress_snapshot_ms=snap,
+            music_source=str(parsed.get("music_source") or "spotify"),
+            source_track_id=parsed.get("source_track_id"),
+            isrc=parsed.get("isrc"),
+            preview_url=parsed.get("preview_url"),
+            album_title=parsed.get("album_title"),
+            viewer_id=viewer_id,
         )
     ]
+
+
+def _optional_catalog_str(value: str | None) -> str | None:
+    if value is None:
+        return None
+    s = str(value).strip()
+    return s or None
+
+
+def _display_handle(user: User, viewer_id: uuid.UUID) -> str:
+    if user.username:
+        return f"@{user.username}"
+    if user.id == viewer_id:
+        return "@you"
+    return "@user"
 
 
 def _feed_row(
@@ -268,9 +339,15 @@ def _feed_row(
     progress_ms: int | None,
     duration_ms: int | None,
     progress_snapshot_ms: int | None,
+    viewer_id: uuid.UUID | None = None,
+    music_source: str | None = None,
+    source_track_id: str | None = None,
+    isrc: str | None = None,
+    preview_url: str | None = None,
+    album_title: str | None = None,
 ) -> dict:
     uid = str(user.id)
-    handle = f"@{user.username}" if user.username else "@you"
+    handle = _display_handle(user, viewer_id or user.id)
     r = _reaction_row(uid)
     row: dict = {
         "user_id": uid,
@@ -289,6 +366,17 @@ def _feed_row(
         row["duration_ms"] = duration_ms
     if progress_snapshot_ms is not None:
         row["progress_snapshot_ms"] = progress_snapshot_ms
+    if music_source is not None:
+        row["music_source"] = music_source
+    for key, raw in (
+        ("source_track_id", source_track_id),
+        ("isrc", isrc),
+        ("preview_url", preview_url),
+        ("album_title", album_title),
+    ):
+        normalized = _optional_catalog_str(raw)
+        if normalized is not None:
+            row[key] = normalized
     return row
 
 
@@ -387,14 +475,16 @@ def get_feed_now_playing(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Live Hype Feed row for the signed-in user (Spotify poll or Apple snapshot)."""
+    """Live now-playing for you and accepted friends."""
     db.refresh(current_user)
-    service = effective_music_service(current_user)
-    if service is None:
-        return _connect_prompt_feed_row(current_user)
-    if service == "apple_music":
-        return _feed_from_listening_snapshot(current_user)
-    return _spotify_feed_rows(current_user, db)
+    viewer_id = current_user.id
+    rows: list[dict] = []
+    rows.extend(_now_playing_rows_for_user(current_user, db, viewer_id=viewer_id))
+    friends = list_accepted_friends(db, current_user.id)
+    for friend in friends:
+        db.refresh(friend)
+        rows.extend(_now_playing_rows_for_user(friend, db, viewer_id=viewer_id))
+    return rows
 
 
 @app.post("/feed/now-playing/{friend_id}/react")
@@ -522,6 +612,103 @@ def check_username(q: str, db: Session = Depends(get_db)):
     return CheckUsernameOut(available=existing is None)
 
 
+@app.get("/users/search", response_model=list[UserSearchOut])
+def search_users_endpoint(
+    q: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Prefix search usernames (min 2 chars). Excludes self."""
+    users = search_users(db, current_user, q)
+    return [
+        UserSearchOut(
+            id=u.id,
+            username=u.username or "",
+            avatar_url=u.avatar_url,
+            friendship_status=friendship_status_for(db, current_user.id, u.id),
+        )
+        for u in users
+        if u.username
+    ]
+
+
+@app.post("/friends/requests", response_model=FriendRequestOut)
+def create_friend_request(
+    body: FriendRequestCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    row = send_friend_request(db, current_user, body.username)
+    requester = db.get(User, row.requester_id)
+    return FriendRequestOut(
+        id=row.id,
+        requester_id=row.requester_id,
+        requester_username=requester.username if requester else None,
+        requester_avatar_url=requester.avatar_url if requester else None,
+        created_at=row.created_at,
+        status=row.status,
+    )
+
+
+@app.get("/friends/requests/incoming", response_model=list[FriendRequestOut])
+def list_incoming_friend_requests(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = list_incoming_requests(db, current_user.id)
+    out: list[FriendRequestOut] = []
+    for row in rows:
+        requester = db.get(User, row.requester_id)
+        out.append(
+            FriendRequestOut(
+                id=row.id,
+                requester_id=row.requester_id,
+                requester_username=requester.username if requester else None,
+                requester_avatar_url=requester.avatar_url if requester else None,
+                created_at=row.created_at,
+                status=row.status,
+            )
+        )
+    return out
+
+
+@app.get("/friends", response_model=list[FriendOut])
+def list_friends(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    friends = list_accepted_friends(db, current_user.id)
+    return [
+        FriendOut(
+            id=f.id,
+            username=f.username or "",
+            avatar_url=f.avatar_url,
+        )
+        for f in friends
+        if f.username
+    ]
+
+
+@app.post("/friends/requests/{request_id}/accept", response_model=FriendRequestActionOut)
+def accept_friend_request(
+    request_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    accept_request(db, current_user.id, request_id)
+    return FriendRequestActionOut(ok=True, status="accepted")
+
+
+@app.post("/friends/requests/{request_id}/decline", response_model=FriendRequestActionOut)
+def decline_friend_request(
+    request_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    decline_request(db, current_user.id, request_id)
+    return FriendRequestActionOut(ok=True, status="declined")
+
+
 @app.post("/auth/spotify/exchange", response_model=SpotifyExchangeOut)
 def spotify_exchange(
     body: SpotifyExchangeIn,
@@ -605,8 +792,93 @@ def update_listening_snapshot(
     current_user.listening_duration_ms = body.duration_ms
     current_user.listening_progress_snapshot_ms = snap
     current_user.listening_updated_at = now
+    current_user.listening_source_track_id = _optional_catalog_str(body.source_track_id)
+    current_user.listening_isrc = _optional_catalog_str(body.isrc)
+    current_user.listening_preview_url = _optional_catalog_str(body.preview_url)
+    current_user.listening_album_title = _optional_catalog_str(body.album_title)
     db.commit()
     return ListeningUpdateOut()
+
+
+def _review_to_out(review: Review, username: str | None) -> ReviewOut:
+    return ReviewOut(
+        id=review.id,
+        user_id=review.user_id,
+        username=username,
+        spotify_album_id=review.spotify_album_id,
+        album_title=review.album_title,
+        artist_name=review.artist_name,
+        image_url=review.image_url,
+        release_date=review.release_date or "",
+        score=review.score,
+        body=review.body,
+        created_at=review.created_at,
+    )
+
+
+@app.post("/reviews", response_model=ReviewOut)
+def create_review(
+    body: ReviewCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        score = normalize_review_score(body.score)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    text = body.body.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="body cannot be empty")
+
+    image_url = (body.image_url or "").strip() or None
+    row = Review(
+        user_id=current_user.id,
+        spotify_album_id=body.spotify_album_id.strip(),
+        album_title=body.album_title.strip(),
+        artist_name=body.artist_name.strip(),
+        image_url=image_url,
+        release_date=(body.release_date or "").strip(),
+        score=score,
+        body=text,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _review_to_out(row, current_user.username)
+
+
+@app.get("/reviews", response_model=list[ReviewOut])
+def list_reviews(
+    limit: int = 50,
+    db: Session = Depends(get_db),
+):
+    cap = max(1, min(limit, 100))
+    stmt = (
+        select(Review, User.username)
+        .join(User, User.id == Review.user_id)
+        .order_by(Review.created_at.desc())
+        .limit(cap)
+    )
+    rows = db.execute(stmt).all()
+    return [_review_to_out(review, username) for review, username in rows]
+
+
+@app.get("/reviews/me", response_model=list[ReviewOut])
+def list_my_reviews(
+    current_user: User = Depends(get_current_user),
+    limit: int = 50,
+    db: Session = Depends(get_db),
+):
+    cap = max(1, min(limit, 100))
+    stmt = (
+        select(Review)
+        .where(Review.user_id == current_user.id)
+        .order_by(Review.created_at.desc())
+        .limit(cap)
+    )
+    rows = db.scalars(stmt).all()
+    return [_review_to_out(review, current_user.username) for review in rows]
 
 
 # ---------------------------------------------------------------------------
