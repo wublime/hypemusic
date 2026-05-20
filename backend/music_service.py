@@ -1,4 +1,4 @@
-"""Resolve which linked music service powers the Hype Feed for a user."""
+"""Resolve which linked music service powers the Tap In live feed for a user."""
 
 from __future__ import annotations
 

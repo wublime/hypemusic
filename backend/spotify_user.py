@@ -90,7 +90,7 @@ def fetch_currently_playing(access_token: str) -> tuple[Optional[dict[str, Any]]
 
 
 def parse_currently_playing_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Normalize Spotify JSON into hype-feed row fields (track metadata + progress)."""
+    """Normalize Spotify JSON into live-feed row fields (track metadata + progress)."""
     item = payload.get("item")
     if not isinstance(item, dict):
         return {
