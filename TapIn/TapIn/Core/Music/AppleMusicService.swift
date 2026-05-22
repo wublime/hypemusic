@@ -75,17 +75,31 @@ final class AppleMusicPlaybackPublisher {
 
     private var loopTask: Task<Void, Never>?
 
+    /// Runs until the caller's task is cancelled (e.g. sign-out or `listeningSyncTaskKey` change).
+    /// Foreground-only: iOS does not keep `SystemMusicPlayer` in sync when Tap In is backgrounded.
+    func runPublishingLoop(auth: AuthManager) async {
+        guard auth.accessToken != nil,
+              auth.currentUser?.effectiveFeedService == .appleMusic else {
+            return
+        }
+        while !Task.isCancelled {
+            if auth.accessToken == nil || auth.currentUser?.effectiveFeedService != .appleMusic {
+                break
+            }
+            await publishOnce(auth: auth)
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+    }
+
     func startIfNeeded(auth: AuthManager) {
-        guard auth.currentUser?.effectiveFeedService == .appleMusic else {
+        guard auth.accessToken != nil,
+              auth.currentUser?.effectiveFeedService == .appleMusic else {
             stop()
             return
         }
         guard loopTask == nil else { return }
         loopTask = Task {
-            while !Task.isCancelled {
-                await publishOnce(auth: auth)
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-            }
+            await runPublishingLoop(auth: auth)
         }
     }
 

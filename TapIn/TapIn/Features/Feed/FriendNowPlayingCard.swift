@@ -83,8 +83,15 @@ struct FriendNowPlayingCard: View {
                 .background(palette.card(for: colorScheme))
                 .clipShape(Capsule())
 
-                if let musicService {
-                    MusicServiceBadge(service: musicService)
+                HStack(spacing: 8) {
+                    if let musicService {
+                        MusicServiceBadge(service: musicService)
+                    }
+                    if let status = entry.statusLabel {
+                        Text(status)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.9))
+                    }
                 }
             }
 
@@ -112,7 +119,7 @@ struct FriendNowPlayingCard: View {
             }
             .padding(.horizontal, 12)
 
-            if !entry.isPlaying, entry.allowsFireReaction {
+            if entry.playbackState == .live, !entry.isPlaying, entry.allowsFireReaction {
                 Text("Paused")
                     .font(.system(size: 11, weight: .bold))
                     .tracking(1.2)

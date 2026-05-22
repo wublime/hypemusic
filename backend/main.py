@@ -14,14 +14,38 @@ from datetime import datetime, timezone
 
 import httpx
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException
-from sqlalchemy import select
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from apple_music import mint_developer_token
-from auth import create_app_jwt, get_current_user, verify_apple_identity_token
+from apple_music_user import sync_apple_listening_history
+from auth import (
+    create_app_jwt,
+    get_current_user,
+    get_optional_current_user,
+    verify_apple_identity_token,
+    verify_google_identity_token,
+)
 from database import Base, engine, ensure_schema, get_db
-from models import DropRequest, Friendship, Release, Review, User  # noqa: F401
+from models import (  # noqa: F401
+    DropRequest,
+    Friendship,
+    Release,
+    Review,
+    ReviewComment,
+    ReviewLike,
+    User,
+)
+from review_engagement import (
+    create_review_comment,
+    delete_review_comment,
+    enrich_reviews,
+    list_review_comments,
+    toggle_review_like,
+    update_review_comment,
+)
 from friends_service import (
     accept_request,
     decline_request,
@@ -38,9 +62,12 @@ from music_service import (
     user_has_spotify,
 )
 from schemas import (
+    AlbumDetailOut,
     AlbumOut,
+    AlbumStatsOut,
     AppleAuthIn,
     AppleAuthOut,
+    GoogleAuthIn,
     AppleMusicConnectIn,
     AppleMusicConnectOut,
     AppleMusicDeveloperTokenOut,
@@ -56,7 +83,11 @@ from schemas import (
     FriendRequestOut,
     ListeningUpdateIn,
     ListeningUpdateOut,
+    ReviewCommentCreateIn,
+    ReviewCommentOut,
+    ReviewCommentUpdateIn,
     ReviewCreateIn,
+    ReviewLikeOut,
     ReviewOut,
     SongOut,
     normalize_review_score,
@@ -76,6 +107,7 @@ from spotify_user import (
 )
 
 LISTENING_STALE_SECONDS = 45
+PRESENCE_ONLINE_SECONDS = 90
 
 # Per ``friend_id`` (``str`` user UUID) fire counts. Solo dev: only your row appears;
 # when you add friends, any authenticated user can react to any listed ``user_id``.
@@ -90,6 +122,39 @@ def _reaction_row(friend_id: str) -> dict[str, int | bool]:
 
 def _utc_timestamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _iso_dt(dt: datetime | None) -> str:
+    if dt is None:
+        return _utc_timestamp()
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _aware_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _user_is_app_active(user: User) -> bool:
+    seen = user.last_seen_at
+    if seen is None:
+        return False
+    age = (datetime.now(timezone.utc) - _aware_utc(seen)).total_seconds()
+    return age <= PRESENCE_ONLINE_SECONDS
+
+
+def _listening_snapshot_age_seconds(user: User) -> float | None:
+    updated = user.listening_updated_at
+    if updated is None:
+        return None
+    return (datetime.now(timezone.utc) - _aware_utc(updated)).total_seconds()
+
+
+def _touch_last_seen(user: User) -> None:
+    user.last_seen_at = datetime.now(timezone.utc)
 
 
 def _connect_prompt_feed_row(user: User, *, viewer_id: uuid.UUID | None = None) -> list[dict]:
@@ -138,63 +203,146 @@ def _connect_prompt_feed_row(user: User, *, viewer_id: uuid.UUID | None = None) 
     ]
 
 
-def _feed_from_listening_snapshot(user: User, *, viewer_id: uuid.UUID | None = None) -> list[dict]:
-    updated = user.listening_updated_at
-    if updated is None:
+def _apple_history_feed_row(
+    user: User,
+    *,
+    viewer_id: uuid.UUID | None,
+    last_listened_at: datetime,
+) -> dict:
+    snap = int(last_listened_at.timestamp() * 1000)
+    duration = user.apple_history_duration_ms
+    return _feed_row(
+        user,
+        song_title=user.apple_history_song_title or "Unknown track",
+        artist_name=user.apple_history_artist_name or "Unknown artist",
+        artwork_url=user.apple_history_artwork_url or "",
+        is_playing=False,
+        progress_ms=0,
+        duration_ms=duration if duration and duration > 0 else None,
+        progress_snapshot_ms=snap,
+        viewer_id=viewer_id,
+        music_source="apple_music",
+        source_track_id=user.apple_history_source_track_id,
+        isrc=user.apple_history_isrc,
+        preview_url=user.apple_history_preview_url,
+        album_title=user.apple_history_album_title,
+        playback_state="history",
+        is_app_active=_user_is_app_active(user),
+        last_listened_at=_iso_dt(last_listened_at),
+        updated_at=_iso_dt(last_listened_at),
+    )
+
+
+def _apple_snapshot_history_row(
+    user: User,
+    *,
+    viewer_id: uuid.UUID | None,
+    last_listened_at: datetime,
+) -> dict:
+    snap = user.listening_progress_snapshot_ms
+    if snap is None or snap <= 0:
+        snap = int(last_listened_at.timestamp() * 1000)
+    duration = user.listening_duration_ms
+    return _feed_row(
+        user,
+        song_title=user.listening_song_title or "Unknown track",
+        artist_name=user.listening_artist_name or "Unknown artist",
+        artwork_url=user.listening_artwork_url or "",
+        is_playing=False,
+        progress_ms=0,
+        duration_ms=duration if duration and duration > 0 else None,
+        progress_snapshot_ms=snap,
+        viewer_id=viewer_id,
+        music_source="apple_music",
+        source_track_id=user.listening_source_track_id,
+        isrc=user.listening_isrc,
+        preview_url=user.listening_preview_url,
+        album_title=user.listening_album_title,
+        playback_state="history",
+        is_app_active=_user_is_app_active(user),
+        last_listened_at=_iso_dt(last_listened_at),
+        updated_at=_iso_dt(last_listened_at),
+    )
+
+
+def _apple_music_feed_rows(
+    user: User, db: Session, *, viewer_id: uuid.UUID | None = None
+) -> list[dict]:
+    """Live snapshot when the user is in-app; otherwise last track from Apple history."""
+    active = _user_is_app_active(user)
+    snap_age = _listening_snapshot_age_seconds(user)
+    fresh = snap_age is not None and snap_age <= LISTENING_STALE_SECONDS
+
+    title = (user.listening_song_title or "").strip()
+    meaningful = title and title != "Nothing playing"
+    if active and fresh and (meaningful or bool(user.listening_is_playing)):
+        updated = user.listening_updated_at or datetime.now(timezone.utc)
+        snap = user.listening_progress_snapshot_ms
+        if snap is None or snap <= 0:
+            snap = int(updated.timestamp() * 1000)
         return [
             _feed_row(
                 user,
-                song_title="Nothing playing",
-                artist_name="Start a track in Apple Music on this device",
-                artwork_url="",
-                is_playing=False,
-                progress_ms=0,
-                duration_ms=0,
-                progress_snapshot_ms=int(time.time() * 1000),
-                music_source="apple_music",
+                song_title=user.listening_song_title,
+                artist_name=user.listening_artist_name or "Unknown artist",
+                artwork_url=user.listening_artwork_url or "",
+                is_playing=bool(user.listening_is_playing),
+                progress_ms=user.listening_progress_ms,
+                duration_ms=user.listening_duration_ms,
+                progress_snapshot_ms=snap,
                 viewer_id=viewer_id,
-            )
-        ]
-    now = datetime.now(timezone.utc)
-    if updated.tzinfo is None:
-        updated = updated.replace(tzinfo=timezone.utc)
-    age = (now - updated).total_seconds()
-    if age > LISTENING_STALE_SECONDS:
-        return [
-            _feed_row(
-                user,
-                song_title="Nothing playing",
-                artist_name="Start a track in Apple Music on this device",
-                artwork_url="",
-                is_playing=False,
-                progress_ms=0,
-                duration_ms=0,
-                progress_snapshot_ms=int(time.time() * 1000),
                 music_source="apple_music",
-                viewer_id=viewer_id,
+                source_track_id=user.listening_source_track_id,
+                isrc=user.listening_isrc,
+                preview_url=user.listening_preview_url,
+                album_title=user.listening_album_title,
+                playback_state="live",
+                is_app_active=True,
+                updated_at=_iso_dt(updated),
             )
         ]
 
-    snap = user.listening_progress_snapshot_ms
-    if snap is None or snap <= 0:
-        snap = int(time.time() * 1000)
+    try:
+        if sync_apple_listening_history(user, min_interval_seconds=60):
+            db.commit()
+    except HTTPException:
+        pass
+    except Exception:
+        pass
+
+    if user.apple_history_song_title and user.apple_history_synced_at:
+        return [
+            _apple_history_feed_row(
+                user,
+                viewer_id=viewer_id,
+                last_listened_at=_aware_utc(user.apple_history_synced_at),
+            )
+        ]
+
+    if user.listening_song_title and user.listening_updated_at:
+        return [
+            _apple_snapshot_history_row(
+                user,
+                viewer_id=viewer_id,
+                last_listened_at=_aware_utc(user.listening_updated_at),
+            )
+        ]
 
     return [
         _feed_row(
             user,
-            song_title=user.listening_song_title or "Unknown track",
-            artist_name=user.listening_artist_name or "Unknown artist",
-            artwork_url=user.listening_artwork_url or "",
-            is_playing=bool(user.listening_is_playing),
-            progress_ms=user.listening_progress_ms,
-            duration_ms=user.listening_duration_ms,
-            progress_snapshot_ms=snap,
-            viewer_id=viewer_id,
+            song_title="No recent listens",
+            artist_name="Play something in Apple Music — enable Use Listening History in Settings → Music",
+            artwork_url="",
+            is_playing=False,
+            progress_ms=0,
+            duration_ms=0,
+            progress_snapshot_ms=int(time.time() * 1000),
             music_source="apple_music",
-            source_track_id=user.listening_source_track_id,
-            isrc=user.listening_isrc,
-            preview_url=user.listening_preview_url,
-            album_title=user.listening_album_title,
+            viewer_id=viewer_id,
+            playback_state="idle",
+            is_app_active=active,
+            updated_at=_utc_timestamp(),
         )
     ]
 
@@ -207,7 +355,7 @@ def _now_playing_rows_for_user(
     if service is None:
         return _connect_prompt_feed_row(user, viewer_id=viewer_id)
     if service == "apple_music":
-        return _feed_from_listening_snapshot(user, viewer_id=viewer_id)
+        return _apple_music_feed_rows(user, db, viewer_id=viewer_id)
     return _spotify_feed_rows(user, db, viewer_id=viewer_id)
 
 
@@ -293,6 +441,8 @@ def _spotify_feed_rows(user: User, db: Session, *, viewer_id: uuid.UUID | None =
     snap = int(parsed.get("progress_snapshot_ms") or 0)
     if snap <= 0:
         snap = int(time.time() * 1000)
+    playing = bool(parsed["is_playing"])
+    updated_at = _iso_dt(datetime.fromtimestamp(snap / 1000.0, tz=timezone.utc))
 
     return [
         _feed_row(
@@ -300,7 +450,7 @@ def _spotify_feed_rows(user: User, db: Session, *, viewer_id: uuid.UUID | None =
             song_title=str(parsed["song_title"]),
             artist_name=str(parsed["artist_name"]),
             artwork_url=str(parsed["artwork_url"]),
-            is_playing=bool(parsed["is_playing"]),
+            is_playing=playing,
             progress_ms=int(parsed["progress_ms"]),
             duration_ms=int(parsed["duration_ms"]),
             progress_snapshot_ms=snap,
@@ -310,6 +460,9 @@ def _spotify_feed_rows(user: User, db: Session, *, viewer_id: uuid.UUID | None =
             preview_url=parsed.get("preview_url"),
             album_title=parsed.get("album_title"),
             viewer_id=viewer_id,
+            playback_state="live" if playing else "idle",
+            is_app_active=_user_is_app_active(user),
+            updated_at=updated_at,
         )
     ]
 
@@ -345,6 +498,10 @@ def _feed_row(
     isrc: str | None = None,
     preview_url: str | None = None,
     album_title: str | None = None,
+    playback_state: str = "live",
+    is_app_active: bool = False,
+    last_listened_at: str | None = None,
+    updated_at: str | None = None,
 ) -> dict:
     uid = str(user.id)
     handle = _display_handle(user, viewer_id or user.id)
@@ -356,10 +513,14 @@ def _feed_row(
         "artist_name": artist_name,
         "artwork_url": artwork_url,
         "is_playing": is_playing,
-        "updated_at": _utc_timestamp(),
+        "updated_at": updated_at or _utc_timestamp(),
         "fire_count": int(r["fire_count"]),
         "viewer_reacted": bool(r["viewer_reacted"]),
+        "playback_state": playback_state,
+        "is_app_active": is_app_active,
     }
+    if last_listened_at is not None:
+        row["last_listened_at"] = last_listened_at
     if progress_ms is not None:
         row["progress_ms"] = progress_ms
     if duration_ms is not None:
@@ -380,14 +541,45 @@ def _feed_row(
     return row
 
 
+BACKEND_DIR = Path(__file__).resolve().parent
+UPLOADS_DIR = BACKEND_DIR / "uploads"
+AVATARS_DIR = UPLOADS_DIR / "avatars"
+MAX_AVATAR_BYTES = 5 * 1024 * 1024
+ALLOWED_AVATAR_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
+_AVATAR_EXT_BY_TYPE = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+}
+
+
+def _ensure_avatar_dirs() -> None:
+    AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _delete_user_avatar_files(user_id: str) -> None:
+    for ext in _AVATAR_EXT_BY_TYPE.values():
+        path = AVATARS_DIR / f"{user_id}.{ext}"
+        if path.is_file():
+            path.unlink()
+
+
+def _avatar_public_url(request: Request, filename: str) -> str:
+    base = str(request.base_url).rstrip("/")
+    return f"{base}/uploads/avatars/{filename}"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     ensure_schema()
+    _ensure_avatar_dirs()
     yield
 
 
 app = FastAPI(lifespan=lifespan)
+_ensure_avatar_dirs()
+app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 
 
 def _release_to_api_dict(r: Release) -> dict:
@@ -531,6 +723,40 @@ def auth_apple(body: AppleAuthIn, db: Session = Depends(get_db)):
     return _issue_auth_response(user)
 
 
+@app.post("/auth/google", response_model=AppleAuthOut)
+def auth_google(body: GoogleAuthIn, db: Session = Depends(get_db)):
+    payload = verify_google_identity_token(body.identity_token)
+    google_sub = payload["sub"]
+    email_from_google = payload.get("email")
+    email = body.email or email_from_google
+    picture = payload.get("picture")
+
+    user = db.scalar(select(User).where(User.google_user_id == google_sub))
+    if user is None:
+        user = User(
+            google_user_id=google_sub,
+            email=email,
+            avatar_url=picture if isinstance(picture, str) else None,
+            favorite_genres=[],
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+    else:
+        updated = False
+        if email and not user.email:
+            user.email = email
+            updated = True
+        if picture and isinstance(picture, str) and not user.avatar_url:
+            user.avatar_url = picture
+            updated = True
+        if updated:
+            db.commit()
+            db.refresh(user)
+
+    return _issue_auth_response(user)
+
+
 DEV_AUTH_ENABLED = os.environ.get("DEV_AUTH_ENABLED", "0") == "1"
 
 
@@ -598,6 +824,46 @@ def update_me(
             )
         current_user.primary_music_service = pref
 
+    db.commit()
+    db.refresh(current_user)
+    return user_to_out(current_user)
+
+
+@app.post("/users/me/avatar", response_model=UserOut)
+async def upload_my_avatar(
+    request: Request,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    content_type = (file.content_type or "").lower()
+    if content_type not in ALLOWED_AVATAR_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="Upload a JPEG, PNG, or WebP image",
+        )
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty file")
+    if len(data) > MAX_AVATAR_BYTES:
+        raise HTTPException(status_code=400, detail="Image must be 5 MB or smaller")
+
+    ext = _AVATAR_EXT_BY_TYPE[content_type]
+    _delete_user_avatar_files(current_user.id)
+    (AVATARS_DIR / f"{current_user.id}.{ext}").write_bytes(data)
+    current_user.avatar_url = _avatar_public_url(request, f"{current_user.id}.{ext}")
+    db.commit()
+    db.refresh(current_user)
+    return user_to_out(current_user)
+
+
+@app.delete("/users/me/avatar", response_model=UserOut)
+def delete_my_avatar(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _delete_user_avatar_files(current_user.id)
+    current_user.avatar_url = None
     db.commit()
     db.refresh(current_user)
     return user_to_out(current_user)
@@ -765,6 +1031,12 @@ def apple_music_connect(
         raise HTTPException(status_code=422, detail="music_user_token is required")
     current_user.apple_music_user_token = token
     apply_primary_after_connect(current_user, "apple_music")
+    try:
+        sync_apple_listening_history(current_user, min_interval_seconds=0)
+    except HTTPException:
+        pass
+    except Exception:
+        pass
     db.commit()
     return AppleMusicConnectOut(connected=True)
 
@@ -796,11 +1068,30 @@ def update_listening_snapshot(
     current_user.listening_isrc = _optional_catalog_str(body.isrc)
     current_user.listening_preview_url = _optional_catalog_str(body.preview_url)
     current_user.listening_album_title = _optional_catalog_str(body.album_title)
+    _touch_last_seen(current_user)
     db.commit()
     return ListeningUpdateOut()
 
 
-def _review_to_out(review: Review, username: str | None) -> ReviewOut:
+@app.post("/users/me/presence")
+def touch_presence(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Heartbeat while Tap In is open so friends can show an Active now badge."""
+    _touch_last_seen(current_user)
+    db.commit()
+    return {"ok": True}
+
+
+def _review_to_out(
+    review: Review,
+    username: str | None,
+    *,
+    like_count: int = 0,
+    comment_count: int = 0,
+    viewer_liked: bool = False,
+) -> ReviewOut:
     return ReviewOut(
         id=review.id,
         user_id=review.user_id,
@@ -813,6 +1104,41 @@ def _review_to_out(review: Review, username: str | None) -> ReviewOut:
         score=review.score,
         body=review.body,
         created_at=review.created_at,
+        like_count=like_count,
+        comment_count=comment_count,
+        viewer_liked=viewer_liked,
+    )
+
+
+def _reviews_from_rows(enriched: list[dict]) -> list[ReviewOut]:
+    return [
+        _review_to_out(
+            item["review"],
+            item["username"],
+            like_count=item["like_count"],
+            comment_count=item["comment_count"],
+            viewer_liked=item["viewer_liked"],
+        )
+        for item in enriched
+    ]
+
+
+def _comment_to_out(
+    comment,
+    username: str | None,
+    *,
+    is_own: bool,
+) -> ReviewCommentOut:
+    return ReviewCommentOut(
+        id=comment.id,
+        review_id=comment.review_id,
+        user_id=comment.user_id,
+        username=username,
+        parent_id=comment.parent_id,
+        body=comment.body,
+        created_at=comment.created_at,
+        updated_at=comment.updated_at,
+        is_own=is_own,
     )
 
 
@@ -845,14 +1171,21 @@ def create_review(
     db.add(row)
     db.commit()
     db.refresh(row)
-    return _review_to_out(row, current_user.username)
+    enriched = enrich_reviews(
+        db,
+        [(row, current_user.username)],
+        viewer_id=current_user.id,
+    )
+    return _reviews_from_rows(enriched)[0]
 
 
 @app.get("/reviews", response_model=list[ReviewOut])
 def list_reviews(
     limit: int = 50,
     db: Session = Depends(get_db),
+    viewer: User | None = Depends(get_optional_current_user),
 ):
+    """Discovery feed: reviews from all users."""
     cap = max(1, min(limit, 100))
     stmt = (
         select(Review, User.username)
@@ -861,7 +1194,32 @@ def list_reviews(
         .limit(cap)
     )
     rows = db.execute(stmt).all()
-    return [_review_to_out(review, username) for review, username in rows]
+    enriched = enrich_reviews(db, rows, viewer_id=viewer.id if viewer else None)
+    return _reviews_from_rows(enriched)
+
+
+@app.get("/reviews/friends", response_model=list[ReviewOut])
+def list_friends_reviews(
+    current_user: User = Depends(get_current_user),
+    limit: int = 50,
+    db: Session = Depends(get_db),
+):
+    """Friends feed: reviews only from accepted friends."""
+    cap = max(1, min(limit, 100))
+    friends = list_accepted_friends(db, current_user.id)
+    friend_ids = [f.id for f in friends]
+    if not friend_ids:
+        return []
+    stmt = (
+        select(Review, User.username)
+        .join(User, User.id == Review.user_id)
+        .where(Review.user_id.in_(friend_ids))
+        .order_by(Review.created_at.desc())
+        .limit(cap)
+    )
+    rows = db.execute(stmt).all()
+    enriched = enrich_reviews(db, rows, viewer_id=current_user.id)
+    return _reviews_from_rows(enriched)
 
 
 @app.get("/reviews/me", response_model=list[ReviewOut])
@@ -871,19 +1229,100 @@ def list_my_reviews(
     db: Session = Depends(get_db),
 ):
     cap = max(1, min(limit, 100))
-    stmt = (
-        select(Review)
+    rows = db.execute(
+        select(Review, User.username)
+        .join(User, User.id == Review.user_id)
         .where(Review.user_id == current_user.id)
         .order_by(Review.created_at.desc())
         .limit(cap)
+    ).all()
+    enriched = enrich_reviews(db, rows, viewer_id=current_user.id)
+    return _reviews_from_rows(enriched)
+
+
+@app.post("/reviews/{review_id}/like", response_model=ReviewLikeOut)
+def toggle_review_like_endpoint(
+    review_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    liked, like_count = toggle_review_like(db, current_user.id, review_id)
+    return ReviewLikeOut(review_id=review_id, liked=liked, like_count=like_count)
+
+
+@app.get("/reviews/{review_id}/comments", response_model=list[ReviewCommentOut])
+def list_review_comments_endpoint(
+    review_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = list_review_comments(db, review_id, viewer_id=current_user.id)
+    return [
+        _comment_to_out(item["comment"], item["username"], is_own=item["is_own"])
+        for item in rows
+    ]
+
+
+@app.post("/reviews/{review_id}/comments", response_model=ReviewCommentOut)
+def create_review_comment_endpoint(
+    review_id: int,
+    body: ReviewCommentCreateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    row = create_review_comment(
+        db,
+        current_user,
+        review_id,
+        body=body.body,
+        parent_id=body.parent_id,
     )
-    rows = db.scalars(stmt).all()
-    return [_review_to_out(review, current_user.username) for review in rows]
+    return _comment_to_out(row, current_user.username, is_own=True)
+
+
+@app.patch("/reviews/comments/{comment_id}", response_model=ReviewCommentOut)
+def update_review_comment_endpoint(
+    comment_id: int,
+    body: ReviewCommentUpdateIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    row = update_review_comment(db, current_user.id, comment_id, body=body.body)
+    return _comment_to_out(row, current_user.username, is_own=True)
+
+
+@app.delete("/reviews/comments/{comment_id}", status_code=204)
+def delete_review_comment_endpoint(
+    comment_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    delete_review_comment(db, current_user.id, comment_id)
 
 
 # ---------------------------------------------------------------------------
 # Spotify search (server-to-server Client Credentials flow)
 # ---------------------------------------------------------------------------
+
+
+def _album_review_stats(db: Session, spotify_album_id: str) -> AlbumStatsOut:
+    avg_score, review_count = db.execute(
+        select(func.avg(Review.score), func.count())
+        .where(Review.spotify_album_id == spotify_album_id)
+    ).one()
+    count = int(review_count or 0)
+    average: float | None = None
+    if count > 0 and avg_score is not None:
+        average = round(float(avg_score), 1)
+    return AlbumStatsOut(average_score=average, review_count=count)
+
+
+@app.get("/api/albums/{spotify_id}", response_model=AlbumDetailOut)
+def get_album_detail(spotify_id: str, db: Session = Depends(get_db)):
+    """Spotify album + tracklist and TapIn review stats for the detail sheet."""
+    album = spotify_service.get_album(spotify_id)
+    stats = _album_review_stats(db, album["spotify_id"])
+    return AlbumDetailOut(**album, stats=stats)
 
 
 @app.get("/api/search/albums", response_model=list[AlbumOut])

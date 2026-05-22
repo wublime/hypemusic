@@ -85,12 +85,23 @@ Update `Info.plist`, then **clean build and run** from Xcode so the new URL is e
 - Confirm reachability in **Safari on the phone**: `http://<mac-ip>:8000/docs`
 - Mac firewall: allow incoming connections for Python if prompted.
 
-### 5. Sign in with Apple flow
+### 5. Sign in (Apple or Google)
+
+**Apple**
 
 1. User completes Apple sign-in on the device (identity token).
 2. App `POST`s to `/auth/apple` with the token.
 3. Backend verifies the token with Apple’s JWKS, then returns your app JWT + user.
-4. `AuthManager` stores the token in Keychain and routes to onboarding or the main app.
+
+**Google**
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create an **OAuth client ID** of type **iOS** for bundle ID `com.jacobhancock.HypeMusic`.
+2. Set `GoogleClientID` in `TapIn/Info.plist` to that client ID.
+3. Add a URL scheme under `CFBundleURLTypes`: the **reversed** client ID (e.g. `com.googleusercontent.apps.1234567890-abcdef`).
+4. Set `GOOGLE_CLIENT_ID` in `backend/.env` to the same iOS client ID.
+5. User taps **Continue with Google** → app `POST`s to `/auth/google` with the ID token.
+
+Both paths: `AuthManager` stores the app JWT in Keychain and routes to onboarding or the main app.
 
 Watch the **uvicorn terminal** while signing in — it shows whether the phone reached the server and what failed.
 
@@ -103,6 +114,9 @@ Watch the **uvicorn terminal** while signing in — it shows whether the phone r
 | `ImportError: PyJWKClient` | Global Python / wrong `jwt` package | Use `backend/.venv`; `pip install -r requirements.txt` |
 | `POST /auth/apple` **401** + `CERTIFICATE_VERIFY_FAILED` | Python SSL certs on macOS | Run **Install Certificates.command** for your Python |
 | `POST /auth/apple` **401** + `Token aud=...` | `APPLE_AUDIENCE` mismatch | Set `APPLE_AUDIENCE` in `.env` to bundle ID |
+| `POST /auth/google` **503** | `GOOGLE_CLIENT_ID` unset | Set `GOOGLE_CLIENT_ID` in `backend/.env` |
+| `POST /auth/google` **401** + `Token aud=...` | Client ID mismatch | Match `GOOGLE_CLIENT_ID` and `GoogleClientID` in Info.plist |
+| Google button missing on welcome | `GoogleClientID` empty in Info.plist | Fill in the iOS OAuth client ID |
 | No log line on sign-in | Request never hit Mac | Network / `APIBaseURL` / rebuild app |
 | `POST /auth/apple` **200** but app errors | Client decode or stale build | Check Xcode console; clean build |
 

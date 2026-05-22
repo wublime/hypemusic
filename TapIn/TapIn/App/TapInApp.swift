@@ -5,6 +5,7 @@
 //  Created by jacob hancock on 3/8/26.
 //
 
+import GoogleSignIn
 import SwiftUI
 
 @main
@@ -27,7 +28,13 @@ struct TapInApp: App {
                 .environmentObject(auth)
                 .environment(\.appPalette, appPalette)
                 .preferredColorScheme(preferredColorScheme)
-                .task { await auth.bootstrap() }
+                .onOpenURL { url in
+                    GIDSignIn.sharedInstance.handle(url)
+                }
+                .task {
+                    GoogleSignInService.configure()
+                    await auth.bootstrap()
+                }
         }
     }
 }

@@ -11,8 +11,6 @@ struct ConnectMusicStepView: View {
     @Environment(\.appPalette) private var palette
     @State private var isWorking = false
     @State private var connectError: String?
-    @State private var preferredSelection: String = "spotify"
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -36,7 +34,6 @@ struct ConnectMusicStepView: View {
                         switch result {
                         case .success:
                             connectError = nil
-                            preferredSelection = auth.currentUser?.primary_music_service ?? preferredSelection
                         case .failure(let err):
                             connectError = err.localizedDescription
                         }
@@ -52,8 +49,10 @@ struct ConnectMusicStepView: View {
                     connectAppleMusic()
                 }
 
-                if auth.currentUser?.needsPreferredServiceChoice == true {
-                    preferredPicker
+                if auth.currentUser?.spotify_connected == true,
+                   auth.currentUser?.apple_music_connected == true {
+                    PreferredMusicServiceSection(errorMessage: $connectError)
+                        .environmentObject(auth)
                 }
 
                 if let connectError {
@@ -68,46 +67,6 @@ struct ConnectMusicStepView: View {
             .padding(.top, 8)
             .padding(.bottom, 16)
         }
-        .onAppear {
-            preferredSelection = auth.currentUser?.primary_music_service ?? "spotify"
-        }
-    }
-
-    private var preferredPicker: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Preferred for Tap In")
-                .font(.system(size: 16, weight: .bold))
-                .foregroundColor(palette.primaryText(for: colorScheme))
-            Text("Both services are linked. Pick which one powers your live feed.")
-                .font(.system(size: 13))
-                .foregroundColor(palette.secondaryText(for: colorScheme))
-            Picker("Preferred", selection: $preferredSelection) {
-                Text("Spotify").tag("spotify")
-                Text("Apple Music").tag("apple_music")
-            }
-            .pickerStyle(.segmented)
-            Button {
-                Task {
-                    do {
-                        try await auth.setPreferredMusicService(preferredSelection)
-                        connectError = nil
-                    } catch {
-                        connectError = error.localizedDescription
-                    }
-                }
-            } label: {
-                Text("Save preference")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(.black)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(palette.accent)
-                    .cornerRadius(8)
-            }
-        }
-        .padding(16)
-        .background(palette.card(for: colorScheme))
-        .cornerRadius(14)
     }
 
     private func connectAppleMusic() {
@@ -118,7 +77,6 @@ struct ConnectMusicStepView: View {
                 try await auth.connectAppleMusic()
                 await MainActor.run {
                     isWorking = false
-                    preferredSelection = auth.currentUser?.primary_music_service ?? preferredSelection
                 }
             } catch {
                 await MainActor.run {

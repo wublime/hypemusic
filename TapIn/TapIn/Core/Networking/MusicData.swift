@@ -23,6 +23,15 @@ enum APIConfig {
     static let spotifyRedirectURI = "tap-in-login://callback"
     static let spotifyScopes = "user-read-currently-playing user-read-recently-played user-read-playback-state"
 
+    /// iOS OAuth client ID from Google Cloud Console. Also set `GOOGLE_CLIENT_ID` on the backend.
+    static let googleClientID: String = {
+        let key = "GoogleClientID"
+        if let raw = Bundle.main.object(forInfoDictionaryKey: key) as? String {
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }()
+
     private static func resolveAPIBaseURL() -> URL {
         let key = "APIBaseURL"
         if let raw = Bundle.main.object(forInfoDictionaryKey: key) as? String,
@@ -85,6 +94,14 @@ struct FriendNowPlayingDTO: Codable {
     let isrc: String?
     let preview_url: String?
     let album_title: String?
+    /// `live`, `history`, or `idle`
+    let playback_state: String?
+    let last_listened_at: String?
+    let is_app_active: Bool?
+}
+
+struct PresenceResponse: Codable {
+    let ok: Bool
 }
 
 struct FireReactResponse: Codable {
@@ -107,6 +124,11 @@ struct AppUser: Codable, Equatable {
 struct AppleAuthRequest: Codable {
     let identity_token: String
     let nonce: String?
+    let email: String?
+}
+
+struct GoogleAuthRequest: Codable {
+    let identity_token: String
     let email: String?
 }
 
@@ -142,6 +164,12 @@ struct FriendRequestDTO: Codable, Identifiable, Equatable {
     let requester_avatar_url: String?
     let created_at: String
     let status: String
+}
+
+struct FriendDTO: Codable, Identifiable, Equatable {
+    let id: String
+    let username: String
+    let avatar_url: String?
 }
 
 struct FriendRequestCreateBody: Codable {
@@ -202,6 +230,36 @@ struct ReviewDTO: Codable {
     let score: Double
     let body: String
     let created_at: String
+    let like_count: Int
+    let comment_count: Int
+    let viewer_liked: Bool
+}
+
+struct ReviewLikeResponse: Codable {
+    let review_id: Int
+    let liked: Bool
+    let like_count: Int
+}
+
+struct ReviewCommentDTO: Codable, Identifiable, Equatable {
+    let id: Int
+    let review_id: Int
+    let user_id: String
+    let username: String?
+    let parent_id: Int?
+    let body: String
+    let created_at: String
+    let updated_at: String
+    let is_own: Bool
+}
+
+struct ReviewCommentCreateBody: Codable {
+    let body: String
+    let parent_id: Int?
+}
+
+struct ReviewCommentUpdateBody: Codable {
+    let body: String
 }
 
 struct ReviewCreateBody: Codable {
@@ -228,6 +286,43 @@ struct Album: Codable, Identifiable, Equatable, Hashable {
     /// Spotify `release_date` is one of `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`
     /// depending on the album's `release_date_precision`. We only need the
     /// year for the card UI.
+    var releaseYear: String {
+        String(release_date.prefix(4))
+    }
+}
+
+/// Track row on `/api/albums/{spotify_id}`.
+struct AlbumTrack: Codable, Identifiable, Equatable {
+    let track_number: Int
+    let name: String
+    let duration_ms: Int
+
+    var id: String { "\(track_number)-\(name)" }
+
+    var formattedDuration: String {
+        let totalSeconds = duration_ms / 1000
+        let minutes = totalSeconds / 60
+        let seconds = totalSeconds % 60
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+/// TapIn aggregate stats for an album on the detail sheet.
+struct AlbumStats: Codable, Equatable {
+    let average_score: Double?
+    let review_count: Int
+}
+
+/// Matches `GET /api/albums/{spotify_id}`.
+struct AlbumDetail: Codable, Equatable {
+    let name: String
+    let artist: String
+    let release_date: String
+    let spotify_id: String
+    let image_url: String?
+    let tracks: [AlbumTrack]
+    let stats: AlbumStats
+
     var releaseYear: String {
         String(release_date.prefix(4))
     }
@@ -337,6 +432,16 @@ struct API {
         )
     }
 
+    func googleAuth(identityToken: String, email: String?) async throws -> AppleAuthResponse {
+        let body = GoogleAuthRequest(identity_token: identityToken, email: email)
+        return try await request(
+            method: "POST",
+            path: "/auth/google",
+            token: nil,
+            body: body
+        )
+    }
+
     /// Local backend only (`DEV_AUTH_ENABLED=1`). Used in the simulator when Apple token
     /// verification is not configured yet.
     func devAuth(email: String? = nil) async throws -> AppleAuthResponse {
@@ -364,6 +469,17 @@ struct API {
     /// client only needs to know about `Album`.
     func searchAlbums(query: String) async throws -> [Album] {
         try await searchEntity(path: "/api/search/albums", query: query)
+    }
+
+    /// `GET /api/albums/{spotify_id}` — Spotify album, tracks, TapIn stats.
+    func fetchAlbumDetail(spotifyId: String) async throws -> AlbumDetail {
+        let encoded = spotifyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spotifyId
+        return try await request(
+            method: "GET",
+            path: "/api/albums/\(encoded)",
+            token: nil,
+            body: Optional<EmptyBody>.none
+        )
     }
 
     /// Hits `/api/search/artists?query=…`.
@@ -402,6 +518,15 @@ struct API {
         try await request(
             method: "GET",
             path: "/friends/requests/incoming",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func fetchFriends(token: String) async throws -> [FriendDTO] {
+        try await request(
+            method: "GET",
+            path: "/friends",
             token: token,
             body: Optional<EmptyBody>.none
         )
@@ -449,6 +574,32 @@ struct API {
         try await request(method: "PATCH", path: "/users/me", token: token, body: body)
     }
 
+    func uploadAvatar(token: String, jpegData: Data) async throws -> AppUser {
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var req = URLRequest(url: APIConfig.baseURL.appendingPathComponent("/users/me/avatar"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        var body = Data()
+        body.append("--\(boundary)\r\n")
+        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"avatar.jpg\"\r\n")
+        body.append("Content-Type: image/jpeg\r\n\r\n")
+        body.append(jpegData)
+        body.append("\r\n--\(boundary)--\r\n")
+        req.httpBody = body
+        return try await send(req)
+    }
+
+    func deleteAvatar(token: String) async throws -> AppUser {
+        try await request(
+            method: "DELETE",
+            path: "/users/me/avatar",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
     func exchangeSpotify(token: String, code: String, verifier: String, redirectURI: String) async throws -> SpotifyExchangeResponse {
         let body = SpotifyExchangeRequest(code: code, code_verifier: verifier, redirect_uri: redirectURI)
         return try await request(
@@ -488,7 +639,16 @@ struct API {
         )
     }
 
-    func fetchReviews(limit: Int = 50) async throws -> [ReviewDTO] {
+    func postPresence(token: String) async throws {
+        let _: PresenceResponse = try await request(
+            method: "POST",
+            path: "/users/me/presence",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func fetchReviews(limit: Int = 50, token: String? = nil) async throws -> [ReviewDTO] {
         var components = URLComponents(
             url: APIConfig.baseURL.appendingPathComponent("/reviews"),
             resolvingAgainstBaseURL: false
@@ -496,7 +656,81 @@ struct API {
         components.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
         var req = URLRequest(url: components.url!)
         req.httpMethod = "GET"
+        if let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         return try await send(req)
+    }
+
+    func fetchFriendsReviews(token: String, limit: Int = 50) async throws -> [ReviewDTO] {
+        var components = URLComponents(
+            url: APIConfig.baseURL.appendingPathComponent("/reviews/friends"),
+            resolvingAgainstBaseURL: false
+        )!
+        components.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await send(req)
+    }
+
+    func toggleReviewLike(token: String, reviewId: Int) async throws -> ReviewLikeResponse {
+        try await request(
+            method: "POST",
+            path: "/reviews/\(reviewId)/like",
+            token: token,
+            body: EmptyBody()
+        )
+    }
+
+    func fetchReviewComments(token: String, reviewId: Int) async throws -> [ReviewCommentDTO] {
+        try await request(
+            method: "GET",
+            path: "/reviews/\(reviewId)/comments",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func createReviewComment(
+        token: String,
+        reviewId: Int,
+        body: String,
+        parentId: Int? = nil
+    ) async throws -> ReviewCommentDTO {
+        let payload = ReviewCommentCreateBody(body: body, parent_id: parentId)
+        return try await request(
+            method: "POST",
+            path: "/reviews/\(reviewId)/comments",
+            token: token,
+            body: payload
+        )
+    }
+
+    func updateReviewComment(token: String, commentId: Int, body: String) async throws -> ReviewCommentDTO {
+        try await request(
+            method: "PATCH",
+            path: "/reviews/comments/\(commentId)",
+            token: token,
+            body: ReviewCommentUpdateBody(body: body)
+        )
+    }
+
+    func deleteReviewComment(token: String, commentId: Int) async throws {
+        let url = APIConfig.baseURL.appendingPathComponent("/reviews/comments/\(commentId)")
+        var req = URLRequest(url: url)
+        req.httpMethod = "DELETE"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let data: Data
+        let response: URLResponse
+        (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.badStatus(-1, "non-HTTP response")
+        }
+        guard http.statusCode == 204 || (200..<300).contains(http.statusCode) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw APIError.badStatus(http.statusCode, body)
+        }
     }
 
     func fetchMyReviews(token: String, limit: Int = 50) async throws -> [ReviewDTO] {
@@ -584,23 +818,84 @@ struct API {
     }
 }
 
+private extension Data {
+    mutating func append(_ string: String) {
+        if let data = string.data(using: .utf8) {
+            append(data)
+        }
+    }
+}
+
 // MARK: - View-model used by the existing tab bar
 
 @MainActor
 class NetworkManager: ObservableObject {
     @Published var releases: [ReleaseResponse] = []
     @Published var friendFeed: [FriendNowPlaying] = []
-    @Published var reviews: [ReviewPost] = []
-    @Published var isLoadingReviews = false
+    @Published var discoveryReviews: [ReviewPost] = []
+    @Published var friendsReviews: [ReviewPost] = []
+    @Published var isLoadingDiscoveryReviews = false
+    @Published var isLoadingFriendsReviews = false
 
-    func fetchReviews() async {
-        isLoadingReviews = true
-        defer { isLoadingReviews = false }
+    /// Legacy alias for discovery feed consumers.
+    var reviews: [ReviewPost] { discoveryReviews }
+
+    func fetchDiscoveryReviews(accessToken: String?) async {
+        isLoadingDiscoveryReviews = true
+        defer { isLoadingDiscoveryReviews = false }
         do {
-            let decoded = try await API.shared.fetchReviews()
-            reviews = decoded.map { ReviewPost(dto: $0) }
+            let decoded = try await API.shared.fetchReviews(token: accessToken)
+            discoveryReviews = decoded.map { ReviewPost(dto: $0) }
         } catch {
-            print("Error fetching reviews: \(error)")
+            print("Error fetching discovery reviews: \(error)")
+        }
+    }
+
+    func fetchFriendsReviews(accessToken: String) async {
+        isLoadingFriendsReviews = true
+        defer { isLoadingFriendsReviews = false }
+        do {
+            let decoded = try await API.shared.fetchFriendsReviews(token: accessToken)
+            friendsReviews = decoded.map { ReviewPost(dto: $0) }
+        } catch {
+            print("Error fetching friends reviews: \(error)")
+        }
+    }
+
+    func fetchAllReviewFeeds(accessToken: String?) async {
+        async let discovery: Void = fetchDiscoveryReviews(accessToken: accessToken)
+        if let token = accessToken {
+            async let friends: Void = fetchFriendsReviews(accessToken: token)
+            _ = await (discovery, friends)
+        } else {
+            await discovery
+            friendsReviews = []
+        }
+    }
+
+    func applyReviewLike(reviewId: String, liked: Bool, likeCount: Int) {
+        updateReviewInFeeds(reviewId: reviewId) { post in
+            var updated = post
+            updated.viewerLiked = liked
+            updated.likes = likeCount
+            return updated
+        }
+    }
+
+    func applyReviewCommentCount(reviewId: String, commentCount: Int) {
+        updateReviewInFeeds(reviewId: reviewId) { post in
+            var updated = post
+            updated.comments = commentCount
+            return updated
+        }
+    }
+
+    private func updateReviewInFeeds(reviewId: String, transform: (ReviewPost) -> ReviewPost) {
+        if let idx = discoveryReviews.firstIndex(where: { $0.id == reviewId }) {
+            discoveryReviews[idx] = transform(discoveryReviews[idx])
+        }
+        if let idx = friendsReviews.firstIndex(where: { $0.id == reviewId }) {
+            friendsReviews[idx] = transform(friendsReviews[idx])
         }
     }
 
@@ -613,6 +908,28 @@ class NetworkManager: ObservableObject {
             self.releases = decoded
         } catch {
             print("Error fetching data: \(error)")
+        }
+    }
+
+    /// Refreshes the now-playing feed every 5s until the task is cancelled (≤ backend stale window).
+    func pollFriendFeedWhileSignedIn(accessToken: String?) async {
+        await fetchFriendFeed(accessToken: accessToken)
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            await fetchFriendFeed(accessToken: accessToken)
+        }
+    }
+
+    /// Heartbeat so friends see Active now while Tap In is open.
+    func pollPresenceWhileSignedIn(accessToken: String?) async {
+        guard let token = accessToken, !token.isEmpty else { return }
+        while !Task.isCancelled {
+            do {
+                try await API.shared.postPresence(token: token)
+            } catch {
+                print("[NetworkManager] presence failed: \(error)")
+            }
+            try? await Task.sleep(nanoseconds: 45_000_000_000)
         }
     }
 

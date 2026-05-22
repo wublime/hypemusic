@@ -6,7 +6,7 @@ internal import Combine
 ///
 /// Phases:
 ///   - `.loading`  — Keychain check in flight (or `bootstrap()` not yet called).
-///   - `.signedOut` — show `WelcomeView` with Sign in with Apple.
+///   - `.signedOut` — show `WelcomeView` (Sign in with Apple or Google).
 ///   - `.onboarding(user)` — signed in, but `onboarding_complete == false`.
 ///   - `.signedIn(user)` — ready to use the app.
 enum AuthPhase: Equatable {
@@ -46,6 +46,22 @@ final class AuthManager: ObservableObject {
             KeychainHelper.deleteToken()
             accessToken = nil
             phase = .signedOut
+        }
+    }
+
+    /// Present Google sign-in and exchange the ID token with the backend.
+    func signInWithGoogle() async {
+        signInError = nil
+        do {
+            let (idToken, email) = try await GoogleSignInService.signIn()
+            let response = try await API.shared.googleAuth(identityToken: idToken, email: email)
+            persistSession(response)
+        } catch let error as GoogleSignInError where error == .cancelled {
+            return
+        } catch {
+            print("[AuthManager] Google sign-in failed: \(error)")
+            signInError = (error as? LocalizedError)?.errorDescription
+                ?? "Sign in failed. Check that the backend is running."
         }
     }
 
@@ -144,6 +160,20 @@ final class AuthManager: ObservableObject {
         try await AppleMusicConnect.connect(auth: self)
     }
 
+    func uploadAvatar(jpegData: Data) async throws -> AppUser {
+        guard let token = accessToken else { throw APIError.unauthorized("Not signed in") }
+        let user = try await API.shared.uploadAvatar(token: token, jpegData: jpegData)
+        applyUser(user)
+        return user
+    }
+
+    func removeAvatar() async throws -> AppUser {
+        guard let token = accessToken else { throw APIError.unauthorized("Not signed in") }
+        let user = try await API.shared.deleteAvatar(token: token)
+        applyUser(user)
+        return user
+    }
+
     func setPreferredMusicService(_ service: String) async throws {
         guard let token = accessToken else { throw APIError.unauthorized("Not signed in") }
         let body = UpdateUserRequest(
@@ -157,6 +187,7 @@ final class AuthManager: ObservableObject {
     }
 
     func signOut() {
+        AppleMusicPlaybackPublisher.shared.stop()
         KeychainHelper.deleteToken()
         accessToken = nil
         signInError = nil

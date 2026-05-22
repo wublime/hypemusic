@@ -2,7 +2,6 @@ import AuthenticationServices
 import SwiftUI
 
 /// Splash/landing screen shown when no JWT exists in the Keychain.
-/// The only call-to-action is Sign in with Apple.
 struct WelcomeView: View {
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.colorScheme) private var colorScheme
@@ -61,6 +60,33 @@ struct WelcomeView: View {
                     .cornerRadius(12)
                     .disabled(isAuthenticating)
 
+                    if GoogleSignInService.isConfigured {
+                        Button {
+                            isAuthenticating = true
+                            Task {
+                                await auth.signInWithGoogle()
+                                isAuthenticating = false
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "g.circle.fill")
+                                    .font(.system(size: 20, weight: .semibold))
+                                Text("Continue with Google")
+                                    .font(.system(size: 17, weight: .semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 52)
+                            .foregroundColor(palette.primaryText(for: colorScheme))
+                            .background(palette.card(for: colorScheme))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(palette.secondaryText(for: colorScheme).opacity(0.35), lineWidth: 1)
+                            )
+                            .cornerRadius(12)
+                        }
+                        .disabled(isAuthenticating)
+                    }
+
                     #if DEBUG
                     if APIConfig.isSimulator {
                         Button("Continue without Apple (dev)") {
@@ -76,7 +102,7 @@ struct WelcomeView: View {
                     }
                     #endif
 
-                    Text("Sign in to track releases, rate albums, and tap in with friends.")
+                    Text("Sign in with Apple or Google to track releases, rate albums, and tap in with friends.")
                         .font(.system(size: 12, weight: .regular))
                         .foregroundColor(palette.secondaryText(for: colorScheme))
                         .multilineTextAlignment(.center)

@@ -4,6 +4,8 @@
 <dict>
 	<key>APIBaseURL</key>
 	<string>http://172.20.10.2:8000</string>
+	<key>GoogleClientID</key>
+	<string>371420269303-n99me2l58gah3iltc8gm5jaq054nu5ua.apps.googleusercontent.com</string>
 	<key>CFBundleDisplayName</key>
 	<string>Tap In</string>
 	<key>CFBundleDevelopmentRegion</key>
@@ -33,6 +35,8 @@
 	<true/>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Tap In reads what you are playing in Apple Music so friends can see your live playback.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Tap In uses your photo library so you can choose a profile picture.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -63,6 +67,16 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>tap-in-login</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.jacobhancock.HypeMusic.google</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.371420269303-n99me2l58gah3iltc8gm5jaq054nu5ua</string>
 			</array>
 		</dict>
 	</array>

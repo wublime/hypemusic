@@ -2,6 +2,12 @@ import Foundation
 
 /// UI model for a Tap In feed row (live now-playing from the backend).
 struct FriendNowPlaying: Identifiable, Equatable {
+    enum PlaybackState: String, Equatable {
+        case live
+        case history
+        case idle
+    }
+
     let id: String
     var username: String
     var songTitle: String
@@ -21,10 +27,14 @@ struct FriendNowPlaying: Identifiable, Equatable {
     var isrc: String?
     var previewURL: String?
     var albumTitle: String?
+    var playbackState: PlaybackState
+    var lastListenedAt: Date?
+    var isAppActive: Bool
 
     /// Smooth progress ring: extrapolates from Spotify snapshot when playing.
     func progressFraction(at date: Date) -> Double? {
-        guard let d = durationMs, d > 0,
+        guard playbackState == .live,
+              let d = durationMs, d > 0,
               let snap = progressSnapshotMs,
               let p0 = progressMs else { return nil }
         let snapDate = Date(timeIntervalSince1970: Double(snap) / 1000.0)
@@ -35,7 +45,49 @@ struct FriendNowPlaying: Identifiable, Equatable {
 
     /// Fire only for real track rows (connect / idle placeholders omit duration).
     var allowsFireReaction: Bool {
-        (durationMs ?? 0) > 0
+        (durationMs ?? 0) > 0 && playbackState != .idle
+    }
+
+    /// Badge under the username (Now playing / Active now / Last listened …).
+    var statusLabel: String? {
+        switch playbackState {
+        case .live:
+            if musicSource == .appleMusic, isAppActive {
+                return "Active now"
+            }
+            if musicSource == .spotify, isPlaying {
+                return "Now playing"
+            }
+            if isPlaying {
+                return "Now playing"
+            }
+            return nil
+        case .history:
+            if let text = lastListenedRelativeText {
+                return "Last listened · \(text)"
+            }
+            return "Last listened"
+        case .idle:
+            return nil
+        }
+    }
+
+    private var lastListenedRelativeText: String? {
+        guard let date = lastListenedAt else { return nil }
+        let seconds = max(0, Int(Date().timeIntervalSince(date)))
+        if seconds < 60 {
+            return "just now"
+        }
+        let minutes = seconds / 60
+        if minutes < 60 {
+            return "\(minutes)m ago"
+        }
+        let hours = minutes / 60
+        if hours < 24 {
+            return "\(hours)h ago"
+        }
+        let days = hours / 24
+        return "\(days)d ago"
     }
 }
 
@@ -57,6 +109,18 @@ extension FriendNowPlaying {
         isrc = dto.isrc
         previewURL = dto.preview_url
         albumTitle = dto.album_title
+        playbackState = PlaybackState(rawValue: dto.playback_state ?? "") ?? .idle
+        lastListenedAt = Self.parseISO8601(dto.last_listened_at) ?? Self.parseISO8601(dto.updated_at)
+        isAppActive = dto.is_app_active ?? false
+    }
+
+    private static func parseISO8601(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = formatter.date(from: raw) { return d }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: raw)
     }
 }
 
@@ -78,7 +142,32 @@ extension FriendNowPlaying {
         sourceTrackID: "preview-track-id",
         isrc: "USUM72210414",
         previewURL: nil,
-        albumTitle: "UTOPIA"
+        albumTitle: "UTOPIA",
+        playbackState: .live,
+        lastListenedAt: nil,
+        isAppActive: true
+    )
+
+    static let previewHistory = FriendNowPlaying(
+        id: "preview-friend",
+        username: "@friend",
+        songTitle: "Efecto",
+        artistName: "Bad Bunny",
+        artworkURL: "https://picsum.photos/seed/tapinhistory/600/600",
+        isPlaying: false,
+        fireCount: 3,
+        didReact: false,
+        progressMs: 0,
+        durationMs: 213_000,
+        progressSnapshotMs: Int64(Date().timeIntervalSince1970 * 1000),
+        musicSource: .appleMusic,
+        sourceTrackID: "1622045954",
+        isrc: nil,
+        previewURL: nil,
+        albumTitle: "Un Verano Sin Ti",
+        playbackState: .history,
+        lastListenedAt: Date().addingTimeInterval(-12 * 60),
+        isAppActive: false
     )
 }
 #endif

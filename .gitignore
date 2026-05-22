@@ -13,4 +13,5 @@ backend/*.py[cod]
 .env
 **/.env
 backend/secrets/
+backend/uploads/
 **/*.p8

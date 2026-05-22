@@ -11,6 +11,16 @@ struct HomeView: View {
 
     private var accent: Color { palette.accent }
 
+    private var displayedReviews: [ReviewPost] {
+        discoveryFriendsMode == 0 ? networkManager.discoveryReviews : networkManager.friendsReviews
+    }
+
+    private var isLoadingDisplayedReviews: Bool {
+        discoveryFriendsMode == 0
+            ? networkManager.isLoadingDiscoveryReviews
+            : networkManager.isLoadingFriendsReviews
+    }
+
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(spacing: 0) {
@@ -46,13 +56,22 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.15), value: pinReviewsHeader)
         .refreshable {
             async let releases: Void = networkManager.fetchReleases()
-            async let reviews: Void = networkManager.fetchReviews()
+            async let reviews: Void = networkManager.fetchAllReviewFeeds(
+                accessToken: auth.accessToken
+            )
             _ = await (releases, reviews)
         }
         .task {
-            if networkManager.reviews.isEmpty {
-                await networkManager.fetchReviews()
+            if networkManager.discoveryReviews.isEmpty && networkManager.friendsReviews.isEmpty {
+                await networkManager.fetchAllReviewFeeds(accessToken: auth.accessToken)
             }
+        }
+        .onChange(of: discoveryFriendsMode) { _, mode in
+            guard mode == 1,
+                  networkManager.friendsReviews.isEmpty,
+                  !networkManager.isLoadingFriendsReviews,
+                  let token = auth.accessToken else { return }
+            Task { await networkManager.fetchFriendsReviews(accessToken: token) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $showRequestDropSheet) {
@@ -139,26 +158,48 @@ struct HomeView: View {
 
     private var reviewsSection: some View {
         LazyVStack(spacing: 8) {
-            if networkManager.isLoadingReviews && networkManager.reviews.isEmpty {
+            if isLoadingDisplayedReviews && displayedReviews.isEmpty {
                 ProgressView()
                     .tint(palette.accent)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 32)
-            } else if networkManager.reviews.isEmpty {
-                Text("No reviews yet — search an album and be the first.")
+            } else if displayedReviews.isEmpty {
+                Text(emptyReviewsMessage)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundColor(palette.secondaryText(for: colorScheme))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
             } else {
-                ForEach(networkManager.reviews) { post in
-                    ReviewCard(post: post)
+                ForEach(displayedReviews) { post in
+                    ReviewCard(
+                        post: post,
+                        onLikeChanged: { liked, count in
+                            networkManager.applyReviewLike(
+                                reviewId: post.id,
+                                liked: liked,
+                                likeCount: count
+                            )
+                        },
+                        onCommentCountChanged: { count in
+                            networkManager.applyReviewCommentCount(
+                                reviewId: post.id,
+                                commentCount: count
+                            )
+                        }
+                    )
                 }
             }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 32)
+    }
+
+    private var emptyReviewsMessage: String {
+        if discoveryFriendsMode == 1 {
+            return "No reviews from friends yet. Add friends and encourage them to rate an album."
+        }
+        return "No reviews yet — search an album and be the first."
     }
 }
 

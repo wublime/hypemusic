@@ -9,7 +9,7 @@
 ## Code Standards
 - **SwiftUI:** Use declarative syntax. Prefer `NavigationStack` and `@StateObject` for management.
 - **Networking:** All API calls must go through `Core/Networking/MusicData.swift` (`APIConfig`, `API` enum). Do not scatter `URLSession` calls in views.
-- **Auth:** Use `AuthManager` (`Core/Auth/`). Sign in with Apple posts to `POST /auth/apple`; session token lives in Keychain.
+- **Auth:** Use `AuthManager` (`Core/Auth/`). Apple → `POST /auth/apple`; Google → `POST /auth/google` (requires `GoogleClientID` + SPM `GoogleSignIn`). Session token lives in Keychain.
 - **Styling:** Primary accent color is `#FFB300`. Use the `Color(hexString:)` extension.
 - **Python:** Use Pydantic models for request/response validation to match Swift's `Codable` structs. Run backend with `backend/.venv` only.
 

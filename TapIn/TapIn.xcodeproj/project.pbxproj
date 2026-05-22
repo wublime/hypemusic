@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		90BE9B852FBE563A00CB387A /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = 90EC5C212F5DFB7500CBC6CE /* GoogleSignIn */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		90EC5C082F5DFB7400CBC6CE /* TapIn.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TapIn.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -36,6 +40,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				90BE9B852FBE563A00CB387A /* GoogleSignIn in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -78,6 +83,7 @@
 			);
 			name = TapIn;
 			packageProductDependencies = (
+				90EC5C212F5DFB7500CBC6CE /* GoogleSignIn */,
 			);
 			productName = TapIn;
 			productReference = 90EC5C082F5DFB7400CBC6CE /* TapIn.app */;
@@ -107,6 +113,9 @@
 			);
 			mainGroup = 90EC5BFF2F5DFB7400CBC6CE;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				90EC5C202F5DFB7500CBC6CE /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 90EC5C092F5DFB7400CBC6CE /* Products */;
 			projectDirPath = "";
@@ -373,6 +382,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		90EC5C202F5DFB7500CBC6CE /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/google/GoogleSignIn-iOS";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 8.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		90EC5C212F5DFB7500CBC6CE /* GoogleSignIn */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 90EC5C202F5DFB7500CBC6CE /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */;
+			productName = GoogleSignIn;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 90EC5C002F5DFB7400CBC6CE /* Project object */;
 }

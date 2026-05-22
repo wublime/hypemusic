@@ -8,9 +8,9 @@ struct ReviewPost: Identifiable {
     let body: String
     let score: Double
     let username: String
-    let views: Int
-    let likes: Int
-    let comments: Int
+    var likes: Int
+    var comments: Int
+    var viewerLiked: Bool
 }
 
 extension ReviewPost {
@@ -26,20 +26,42 @@ extension ReviewPost {
         } else {
             username = "@listener"
         }
-        views = 0
-        likes = 0
-        comments = 0
+        likes = dto.like_count
+        comments = dto.comment_count
+        viewerLiked = dto.viewer_liked
     }
 }
 
 struct ReviewCard: View {
     let post: ReviewPost
+    var onLikeChanged: ((Bool, Int) -> Void)?
+    var onCommentCountChanged: ((Int) -> Void)?
+
+    @EnvironmentObject private var auth: AuthManager
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
+    @State private var showComments = false
+    @State private var isTogglingLike = false
+    @State private var localLiked: Bool
+    @State private var localLikeCount: Int
+    @State private var localCommentCount: Int
+    @State private var engagementError: String?
+
+    init(
+        post: ReviewPost,
+        onLikeChanged: ((Bool, Int) -> Void)? = nil,
+        onCommentCountChanged: ((Int) -> Void)? = nil
+    ) {
+        self.post = post
+        self.onLikeChanged = onLikeChanged
+        self.onCommentCountChanged = onCommentCountChanged
+        _localLiked = State(initialValue: post.viewerLiked)
+        _localLikeCount = State(initialValue: post.likes)
+        _localCommentCount = State(initialValue: post.comments)
+    }
 
     private var isPerfectScore: Bool { post.score >= 10.0 }
 
-    /// High-contrast ink on the gold perfect-10 surface.
     private var inkPrimary: Color {
         isPerfectScore ? Color(hexString: "#1A1408") : palette.primaryText(for: colorScheme)
     }
@@ -79,15 +101,20 @@ struct ReviewCard: View {
                 .foregroundColor(inkPrimary.opacity(isPerfectScore ? 0.92 : 1))
                 .lineLimit(6)
 
+            if let engagementError {
+                Text(engagementError)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.red.opacity(0.9))
+            }
+
             HStack(spacing: 10) {
                 Avatar(onAccentSurface: isPerfectScore)
                 Text(post.username)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(inkSecondary)
                 Spacer()
-                ActionStat(system: "eye", value: post.views, tint: inkMuted)
-                ActionStat(system: "heart", value: post.likes, tint: inkMuted)
-                ActionStat(system: "bubble.right", value: post.comments, tint: inkMuted)
+                likeButton
+                commentButton
             }
         }
         .padding(16)
@@ -98,6 +125,68 @@ struct ReviewCard: View {
             radius: isPerfectScore ? 10 : 0,
             y: isPerfectScore ? 4 : 0
         )
+        .onChange(of: post.viewerLiked) { _, new in localLiked = new }
+        .onChange(of: post.likes) { _, new in localLikeCount = new }
+        .onChange(of: post.comments) { _, new in localCommentCount = new }
+        .sheet(isPresented: $showComments) {
+            ReviewCommentsSheet(review: post) { count in
+                localCommentCount = count
+                onCommentCountChanged?(count)
+            }
+            .environmentObject(auth)
+        }
+    }
+
+    private var likeButton: some View {
+        Button {
+            Task { await toggleLike() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: localLiked ? "heart.fill" : "heart")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(localLiked ? palette.accent : inkMuted)
+                Text("\(localLikeCount)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(inkMuted)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(isTogglingLike || auth.accessToken == nil)
+    }
+
+    private var commentButton: some View {
+        Button {
+            showComments = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "bubble.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(inkMuted)
+                Text("\(localCommentCount)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(inkMuted)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(auth.accessToken == nil)
+    }
+
+    private func toggleLike() async {
+        guard let token = auth.accessToken, let reviewId = Int(post.id) else {
+            engagementError = "Sign in to like reviews."
+            return
+        }
+        engagementError = nil
+        isTogglingLike = true
+        defer { isTogglingLike = false }
+        do {
+            let response = try await API.shared.toggleReviewLike(token: token, reviewId: reviewId)
+            localLiked = response.liked
+            localLikeCount = response.like_count
+            onLikeChanged?(response.liked, response.like_count)
+        } catch {
+            engagementError = (error as? LocalizedError)?.errorDescription ?? "Could not update like."
+        }
     }
 
     private var perfectTenLabel: some View {
@@ -139,15 +228,9 @@ struct ReviewCard: View {
     private var perfectGradientColors: [Color] {
         let accent = palette.accent
         if colorScheme == .dark {
-            return [
-                accent.opacity(0.92),
-                accent.opacity(0.72),
-            ]
+            return [accent.opacity(0.92), accent.opacity(0.72)]
         }
-        return [
-            accent.opacity(0.98),
-            accent.opacity(0.82),
-        ]
+        return [accent.opacity(0.98), accent.opacity(0.82)]
     }
 
     @ViewBuilder
@@ -228,29 +311,6 @@ struct Avatar: View {
     }
 }
 
-struct ActionStat: View {
-    let system: String
-    let value: Int
-    var tint: Color?
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appPalette) private var palette
-
-    private var resolvedTint: Color {
-        tint ?? palette.secondaryText(for: colorScheme)
-    }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: system)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(resolvedTint)
-            Text("\(value)")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(resolvedTint)
-        }
-    }
-}
-
 struct ReviewCard_Previews: PreviewProvider {
     static var previews: some View {
         ScrollView {
@@ -269,9 +329,9 @@ struct ReviewCard_Previews: PreviewProvider {
 }
 
 let mockReviewPosts: [ReviewPost] = [
-    .init(id: "1", albumTitle: "DAMN.", artist: "Kendrick Lamar", imageURL: nil, body: "Wow. This album hits different every single time. Pure storytelling from start to finish.", score: 9.0, username: "@wubezaa", views: 420, likes: 12, comments: 30),
-    .init(id: "2", albumTitle: "2014 Forest Hills Drive", artist: "J. Cole", imageURL: nil, body: "I love this one — one of the most authentic rap albums of the decade — no features, no filler.", score: 9.8, username: "@ztamri", views: 446, likes: 27, comments: 19),
-    .init(id: "3", albumTitle: "To Pimp a Butterfly", artist: "Kendrick Lamar", imageURL: nil, body: "A masterpiece. Jazz, funk, and poetry woven into something that still feels urgent a decade later.", score: 10.0, username: "@vinylmaya", views: 892, likes: 104, comments: 41),
-    .init(id: "4", albumTitle: "Blonde", artist: "Frank Ocean", imageURL: nil, body: "Sparse and intimate — every listen reveals another layer. The sequencing is unreal.", score: 9.4, username: "@nightdrive", views: 318, likes: 44, comments: 12),
-    .init(id: "5", albumTitle: "IGOR", artist: "Tyler, The Creator", imageURL: nil, body: "Heartbreak as synth-pop. Weird, gorgeous, and somehow his most accessible record.", score: 8.7, username: "@groovebox", views: 201, likes: 18, comments: 7)
+    .init(id: "1", albumTitle: "DAMN.", artist: "Kendrick Lamar", imageURL: nil, body: "Wow. This album hits different every single time. Pure storytelling from start to finish.", score: 9.0, username: "@wubezaa", likes: 12, comments: 30, viewerLiked: false),
+    .init(id: "2", albumTitle: "2014 Forest Hills Drive", artist: "J. Cole", imageURL: nil, body: "I love this one — one of the most authentic rap albums of the decade — no features, no filler.", score: 9.8, username: "@ztamri", likes: 27, comments: 19, viewerLiked: true),
+    .init(id: "3", albumTitle: "To Pimp a Butterfly", artist: "Kendrick Lamar", imageURL: nil, body: "A masterpiece. Jazz, funk, and poetry woven into something that still feels urgent a decade later.", score: 10.0, username: "@vinylmaya", likes: 104, comments: 41, viewerLiked: false),
+    .init(id: "4", albumTitle: "Blonde", artist: "Frank Ocean", imageURL: nil, body: "Sparse and intimate — every listen reveals another layer. The sequencing is unreal.", score: 9.4, username: "@nightdrive", likes: 44, comments: 12, viewerLiked: false),
+    .init(id: "5", albumTitle: "IGOR", artist: "Tyler, The Creator", imageURL: nil, body: "Heartbreak as synth-pop. Weird, gorgeous, and somehow his most accessible record.", score: 8.7, username: "@groovebox", likes: 18, comments: 7, viewerLiked: false)
 ]

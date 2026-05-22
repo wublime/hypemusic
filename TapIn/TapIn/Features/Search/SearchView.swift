@@ -153,7 +153,7 @@ struct SearchView: View {
     @StateObject private var viewModel = SpotifySearchViewModel()
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.dismiss) private var dismiss
-    @State private var albumToReview: Album?
+    @State private var selectedAlbum: Album?
     var onReviewPosted: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
@@ -185,8 +185,8 @@ struct SearchView: View {
                 }
             }
             .onAppear { queryFocused = true }
-            .sheet(item: $albumToReview) { album in
-                AlbumReviewSheet(album: album, onSubmitted: onReviewPosted)
+            .sheet(item: $selectedAlbum) { album in
+                AlbumDetailSheet(album: album, onReviewPosted: onReviewPosted)
                     .environmentObject(auth)
             }
         }
@@ -312,7 +312,7 @@ struct SearchView: View {
             LazyVGrid(columns: gridColumns, spacing: 12) {
                 ForEach(viewModel.albums) { album in
                     AlbumSearchResultCard(album: album) {
-                        albumToReview = album
+                        selectedAlbum = album
                     }
                 }
             }
@@ -455,46 +455,38 @@ struct ArtistRow: View {
 /// `ReleaseCard` so the rest of the app feels consistent.
 struct AlbumSearchResultCard: View {
     let album: Album
-    var onReview: (() -> Void)?
+    var onTap: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            artwork
-            VStack(alignment: .leading, spacing: 2) {
-                Text(album.name)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(palette.primaryText(for: colorScheme))
-                    .lineLimit(1)
-                Text(album.artist)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(palette.secondaryText(for: colorScheme))
-                    .lineLimit(1)
-                if !album.releaseYear.isEmpty {
-                    Text(album.releaseYear)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(palette.accent)
-                        .padding(.top, 2)
-                }
-                if onReview != nil {
-                    Button(action: { onReview?() }) {
-                        Text("Review")
-                            .font(.system(size: 11, weight: .black))
-                            .foregroundColor(.black)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(palette.accent)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+        Button {
+            onTap?()
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                artwork
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(album.name)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(palette.primaryText(for: colorScheme))
+                        .lineLimit(1)
+                    Text(album.artist)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(palette.secondaryText(for: colorScheme))
+                        .lineLimit(1)
+                    if !album.releaseYear.isEmpty {
+                        Text(album.releaseYear)
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(palette.accent)
+                            .padding(.top, 2)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 8)
                 }
+                .padding(10)
             }
-            .padding(10)
+            .background(palette.card(for: colorScheme))
+            .cornerRadius(16)
         }
-        .background(palette.card(for: colorScheme))
-        .cornerRadius(16)
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

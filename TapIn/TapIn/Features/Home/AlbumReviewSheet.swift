@@ -10,7 +10,7 @@ struct AlbumReviewSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
-    @State private var scoreTenths: Double = 80
+    @State private var scoreTenths: Double = 50
     @State private var bodyText = ""
     @State private var isSubmitting = false
     @State private var alertMessage: String?

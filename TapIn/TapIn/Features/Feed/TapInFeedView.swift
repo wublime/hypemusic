@@ -14,11 +14,12 @@ struct TapInFeedView: View {
         auth.currentUser?.effectiveFeedService
     }
 
-    /// Re-run feed polling when auth or preferred music service changes.
-    private var feedTaskKey: String {
+    /// Re-run feed-local artwork refresh when auth or preferred music service changes.
+    private var feedArtworkTaskKey: String {
         let token = auth.accessToken ?? ""
         let service = auth.currentUser?.primary_music_service ?? ""
-        return "\(token)|\(service)"
+        let apple = auth.currentUser?.apple_music_connected == true ? "1" : "0"
+        return "\(token)|\(service)|\(apple)"
     }
 
     var body: some View {
@@ -37,7 +38,7 @@ struct TapInFeedView: View {
                         .foregroundColor(palette.secondaryText(for: colorScheme))
                     if let service = activeFeedService {
                         HStack(spacing: 8) {
-                            Text("You’re live")
+                            Text(yourFeedStatusText)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.85))
                             MusicServiceBadge(service: service, compact: true)
@@ -59,24 +60,19 @@ struct TapInFeedView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: feedTaskKey) {
+        .task(id: feedArtworkTaskKey) {
             refreshFeedLiveArtwork()
-            await networkManager.fetchFriendFeed(accessToken: auth.accessToken)
-            AppleMusicPlaybackPublisher.shared.startIfNeeded(auth: auth)
-            await pollFeedWhileVisible()
-            AppleMusicPlaybackPublisher.shared.stop()
+            await pollFeedLiveArtworkWhileVisible()
             feedLiveArtwork = nil
         }
-        .onChange(of: auth.currentUser?.primary_music_service) { _, _ in
-            AppleMusicPlaybackPublisher.shared.startIfNeeded(auth: auth)
-            refreshFeedLiveArtwork()
-            Task {
-                await networkManager.fetchFriendFeed(accessToken: auth.accessToken)
-            }
+    }
+
+    private var yourFeedStatusText: String {
+        if let row = items.first(where: { $0.id == auth.currentUser?.id }),
+           let label = row.statusLabel {
+            return label
         }
-        .onChange(of: auth.currentUser?.apple_music_connected) { _, _ in
-            AppleMusicPlaybackPublisher.shared.startIfNeeded(auth: auth)
-        }
+        return "You’re live"
     }
 
     private var feedStatusSubtitle: String {
@@ -85,7 +81,7 @@ struct TapInFeedView: View {
             return "Connect a music service in Profile"
         }
         if user?.needsPreferredServiceChoice == true {
-            return "Choose feed preference in Profile"
+            return "Set preferred service in Profile → Music services"
         }
         return "Friends land here next"
     }
@@ -125,11 +121,10 @@ struct TapInFeedView: View {
         feedLiveArtwork = song.artwork
     }
 
-    private func pollFeedWhileVisible() async {
+    private func pollFeedLiveArtworkWhileVisible() async {
         while !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             refreshFeedLiveArtwork()
-            await networkManager.fetchFriendFeed(accessToken: auth.accessToken)
         }
     }
 

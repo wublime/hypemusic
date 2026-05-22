@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Link Spotify and Apple Music. Feed source preference lives under Profile → Feed preference.
+/// Link Spotify and Apple Music; set preferred service when both are linked.
 struct MusicServicesConnectSheet: View {
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.dismiss) private var dismiss
@@ -21,16 +21,6 @@ struct MusicServicesConnectSheet: View {
                         .foregroundColor(palette.secondaryText(for: colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if user?.spotify_connected == true, user?.apple_music_connected == true {
-                        Text("Both are linked — set which one powers your feed under Profile → Feed preference.")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(palette.secondaryText(for: colorScheme))
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(palette.card(for: colorScheme))
-                            .cornerRadius(12)
-                    }
-
                     connectButton(
                         title: "Spotify",
                         connected: user?.spotify_connected == true,
@@ -45,6 +35,11 @@ struct MusicServicesConnectSheet: View {
                         color: Color(hexString: "#FA243C")
                     ) {
                         connectAppleMusic()
+                    }
+
+                    if user?.spotify_connected == true, user?.apple_music_connected == true {
+                        PreferredMusicServiceSection(errorMessage: $errorMessage)
+                            .environmentObject(auth)
                     }
 
                     if let errorMessage {

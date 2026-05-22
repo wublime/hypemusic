@@ -49,6 +49,12 @@ class AppleAuthIn(BaseModel):
     email: Optional[str] = None
 
 
+class GoogleAuthIn(BaseModel):
+    identity_token: str
+    # Client may pass email from the Google profile when the token omits it.
+    email: Optional[str] = None
+
+
 class AppleAuthOut(BaseModel):
     access_token: str
     user: UserOut
@@ -154,6 +160,29 @@ class AlbumOut(BaseModel):
     image_url: Optional[str] = None
 
 
+class AlbumTrackOut(BaseModel):
+    track_number: int
+    name: str
+    duration_ms: int = 0
+
+
+class AlbumStatsOut(BaseModel):
+    average_score: Optional[float] = None
+    review_count: int = 0
+
+
+class AlbumDetailOut(BaseModel):
+    """Full album page: Spotify metadata + tracklist + TapIn review stats."""
+
+    name: str
+    artist: str
+    release_date: str
+    spotify_id: str
+    image_url: Optional[str] = None
+    tracks: list[AlbumTrackOut] = []
+    stats: AlbumStatsOut
+
+
 class ArtistOut(BaseModel):
     """Simplified artist record returned by `/api/search/artists`."""
 
@@ -203,6 +232,36 @@ class ReviewOut(BaseModel):
     score: float
     body: str
     created_at: datetime
+    like_count: int = 0
+    comment_count: int = 0
+    viewer_liked: bool = False
+
+
+class ReviewLikeOut(BaseModel):
+    review_id: int
+    liked: bool
+    like_count: int
+
+
+class ReviewCommentCreateIn(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+    parent_id: Optional[int] = None
+
+
+class ReviewCommentUpdateIn(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+
+class ReviewCommentOut(BaseModel):
+    id: int
+    review_id: int
+    user_id: UUID
+    username: Optional[str] = None
+    parent_id: Optional[int] = None
+    body: str
+    created_at: datetime
+    updated_at: datetime
+    is_own: bool = False
 
 
 def normalize_review_score(score: float) -> float:

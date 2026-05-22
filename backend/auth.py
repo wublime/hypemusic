@@ -1,4 +1,4 @@
-"""Apple Sign In verification, app-issued JWT, and FastAPI auth dependency."""
+"""Apple/Google Sign In verification, app-issued JWT, and FastAPI auth dependency."""
 
 from __future__ import annotations
 
@@ -32,8 +32,18 @@ APPLE_AUDIENCES = [
     if a.strip()
 ]
 
+GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
+# iOS OAuth client ID from Google Cloud Console (comma-separated if multiple).
+GOOGLE_CLIENT_IDS = [
+    c.strip()
+    for c in os.environ.get("GOOGLE_CLIENT_ID", "").split(",")
+    if c.strip()
+]
+
 
 _jwk_client: Optional[PyJWKClient] = None
+_google_jwk_client: Optional[PyJWKClient] = None
 
 
 def _get_jwk_client() -> PyJWKClient:
@@ -42,6 +52,13 @@ def _get_jwk_client() -> PyJWKClient:
         # PyJWKClient caches keys in-memory by default.
         _jwk_client = PyJWKClient(APPLE_JWKS_URL)
     return _jwk_client
+
+
+def _get_google_jwk_client() -> PyJWKClient:
+    global _google_jwk_client
+    if _google_jwk_client is None:
+        _google_jwk_client = PyJWKClient(GOOGLE_JWKS_URL)
+    return _google_jwk_client
 
 
 def _token_audience_hint(identity_token: str) -> str:
@@ -86,6 +103,45 @@ def verify_apple_identity_token(identity_token: str) -> dict:
             detail=(
                 f"Invalid Apple identity token: {e}. "
                 f"Token aud={token_aud!r}; set APPLE_AUDIENCE in backend/.env to match."
+            ),
+        )
+
+
+def verify_google_identity_token(identity_token: str) -> dict:
+    """Verify Google's ID token (signature, issuer, audience, expiry).
+
+    Returns the decoded payload (contains `sub`, optionally `email`, `picture`).
+    """
+    if not GOOGLE_CLIENT_IDS:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google sign-in is not configured (set GOOGLE_CLIENT_ID in backend/.env).",
+        )
+    try:
+        signing_key = _get_google_jwk_client().get_signing_key_from_jwt(identity_token).key
+        payload = jwt.decode(
+            identity_token,
+            signing_key,
+            algorithms=["RS256"],
+            audience=GOOGLE_CLIENT_IDS,
+            issuer=GOOGLE_ISSUERS,
+            leeway=60,
+        )
+        return payload
+    except jwt.PyJWTError as e:
+        token_aud = _token_audience_hint(identity_token)
+        logger.warning(
+            "Google identity token rejected: %s (token aud=%s, expected one of %s)",
+            e,
+            token_aud,
+            GOOGLE_CLIENT_IDS,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=(
+                f"Invalid Google identity token: {e}. "
+                f"Token aud={token_aud!r}; set GOOGLE_CLIENT_ID in backend/.env to match "
+                "the iOS OAuth client ID."
             ),
         )
 
@@ -137,3 +193,25 @@ def get_current_user(
             detail="User not found",
         )
     return user
+
+
+def get_optional_current_user(
+    authorization: Optional[str] = Header(default=None),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    """Return the signed-in user when a valid bearer token is present."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return None
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        payload = decode_app_jwt(token)
+    except HTTPException:
+        return None
+    raw_sub = payload.get("sub")
+    if not raw_sub:
+        return None
+    try:
+        user_id = uuid.UUID(raw_sub)
+    except ValueError:
+        return None
+    return db.get(User, user_id)

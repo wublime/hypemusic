@@ -42,11 +42,36 @@ def ensure_schema() -> None:
             ("listening_isrc", "VARCHAR(32)"),
             ("listening_preview_url", "TEXT"),
             ("listening_album_title", "VARCHAR(512)"),
+            ("last_seen_at", "TIMESTAMPTZ"),
+            ("apple_history_song_title", "VARCHAR(512)"),
+            ("apple_history_artist_name", "VARCHAR(512)"),
+            ("apple_history_artwork_url", "TEXT"),
+            ("apple_history_duration_ms", "INTEGER"),
+            ("apple_history_source_track_id", "VARCHAR(128)"),
+            ("apple_history_isrc", "VARCHAR(32)"),
+            ("apple_history_preview_url", "TEXT"),
+            ("apple_history_album_title", "VARCHAR(512)"),
+            ("apple_history_synced_at", "TIMESTAMPTZ"),
         ]
         for col, col_type in user_columns:
             conn.execute(
                 text(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {col} {col_type}")
             )
+        conn.execute(
+            text(
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS "
+                "google_user_id VARCHAR(255)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_user_id "
+                "ON users (google_user_id) WHERE google_user_id IS NOT NULL"
+            )
+        )
+        conn.execute(
+            text("ALTER TABLE users ALTER COLUMN apple_user_id DROP NOT NULL")
+        )
         # Epoch-ms timestamps exceed INTEGER; widen columns created before BIGINT.
         conn.execute(
             text(
@@ -119,6 +144,52 @@ def ensure_schema() -> None:
         conn.execute(
             text(
                 "CREATE INDEX IF NOT EXISTS ix_friendships_status ON friendships (status)"
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS review_likes (
+                    id SERIAL PRIMARY KEY,
+                    review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+                    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    CONSTRAINT uq_review_likes_review_user UNIQUE (review_id, user_id)
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_review_likes_review_id "
+                "ON review_likes (review_id)"
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS review_comments (
+                    id SERIAL PRIMARY KEY,
+                    review_id INTEGER NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+                    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    parent_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE,
+                    body TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_review_comments_review_id "
+                "ON review_comments (review_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_review_comments_parent_id "
+                "ON review_comments (parent_id)"
             )
         )
 

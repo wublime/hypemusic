@@ -48,6 +48,68 @@ class Review(Base):
     )
 
 
+class ReviewLike(Base):
+    """One like per user per review."""
+
+    __tablename__ = "review_likes"
+    __table_args__ = (
+        UniqueConstraint("review_id", "user_id", name="uq_review_likes_review_user"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    review_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("reviews.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ReviewComment(Base):
+    """Top-level comment or reply (``parent_id`` set for replies)."""
+
+    __tablename__ = "review_comments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    review_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("reviews.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    parent_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("review_comments.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
 class DropRequest(Base):
     """User-suggested upcoming albums for the curator to review."""
 
@@ -107,8 +169,11 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
-    apple_user_id: Mapped[str] = mapped_column(
-        String(255), unique=True, nullable=False, index=True
+    apple_user_id: Mapped[Optional[str]] = mapped_column(
+        String(255), unique=True, nullable=True, index=True
+    )
+    google_user_id: Mapped[Optional[str]] = mapped_column(
+        String(255), unique=True, nullable=True, index=True
     )
     email: Mapped[Optional[str]] = mapped_column(String(320), nullable=True)
     # username doubles as display name (lowercase, 3-20 chars, [a-z0-9_])
@@ -142,6 +207,20 @@ class User(Base):
     listening_isrc: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     listening_preview_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     listening_album_title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    last_seen_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    apple_history_song_title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    apple_history_artist_name: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    apple_history_artwork_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    apple_history_duration_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    apple_history_source_track_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    apple_history_isrc: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    apple_history_preview_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    apple_history_album_title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    apple_history_synced_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -9,6 +9,20 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
+    /// Restarts Apple listening sync when token or music-service connection/preference changes.
+    private var listeningSyncTaskKey: String {
+        let token = auth.accessToken ?? ""
+        let user = auth.currentUser
+        let apple = user?.apple_music_connected == true ? "1" : "0"
+        let spotify = user?.spotify_connected == true ? "1" : "0"
+        let primary = user?.primary_music_service ?? ""
+        return "\(token)|\(apple)|\(spotify)|\(primary)"
+    }
+
+    private var feedPollTaskKey: String {
+        auth.accessToken ?? ""
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -47,12 +61,24 @@ struct ContentView: View {
             }
             .task {
                 async let releases: Void = networkManager.fetchReleases()
-                async let reviews: Void = networkManager.fetchReviews()
+                async let reviews: Void = networkManager.fetchAllReviewFeeds(
+                    accessToken: auth.accessToken
+                )
                 _ = await (releases, reviews)
+            }
+            .task(id: listeningSyncTaskKey) {
+                await AppleMusicPlaybackPublisher.shared.runPublishingLoop(auth: auth)
+            }
+            .task(id: feedPollTaskKey) {
+                async let feed: Void = networkManager.pollFriendFeedWhileSignedIn(accessToken: auth.accessToken)
+                async let presence: Void = networkManager.pollPresenceWhileSignedIn(accessToken: auth.accessToken)
+                _ = await (feed, presence)
             }
             .sheet(isPresented: $showSearchSheet) {
                 SearchView(onReviewPosted: {
-                    Task { await networkManager.fetchReviews() }
+                    Task {
+                        await networkManager.fetchAllReviewFeeds(accessToken: auth.accessToken)
+                    }
                 })
                 .environmentObject(auth)
             }
