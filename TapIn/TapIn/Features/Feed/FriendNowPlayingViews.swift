@@ -1,7 +1,14 @@
 import MusicKit
 import SwiftUI
 
+enum FeedVinylStyle {
+    case live
+    case history
+    case idle
+}
+
 struct SpinningRecordView: View {
+    var style: FeedVinylStyle
     var isPlaying: Bool
     /// Artwork URL from the API (`https://` or `musicKit://` for Apple Music library tracks).
     var artworkURL: String
@@ -9,34 +16,60 @@ struct SpinningRecordView: View {
     var fallbackArtwork: MusicKit.Artwork? = nil
     /// 0...1 fraction through the track; drawn as a static ring around the vinyl (does not spin).
     var progressFraction: Double?
-    private let diameter: CGFloat = 240
+    var diameter: CGFloat = 268
+
     @Environment(\.appPalette) private var palette
     private var labelDiameter: CGFloat { diameter * 0.58 }
-    /// Outer ring sits slightly outside the vinyl groove area.
     private var ringDiameter: CGFloat { diameter + 14 }
+
+    private var ringOpacity: Double {
+        switch style {
+        case .live: return 1
+        case .history: return 0.45
+        case .idle: return 0.3
+        }
+    }
+
+    private var shouldSpin: Bool {
+        style == .live && isPlaying
+    }
+
+    private var spinPeriod: Double {
+        style == .history ? 48 : 12
+    }
 
     var body: some View {
         ZStack {
-            // Progress track + arc (never rotates with the platter)
-            if let frac = progressFraction {
+            if let frac = progressFraction, style == .live {
                 Circle()
-                    .stroke(palette.accent.opacity(0.2), lineWidth: 3)
+                    .stroke(palette.accent.opacity(0.2 * ringOpacity), lineWidth: 3)
                     .frame(width: ringDiameter, height: ringDiameter)
 
                 Circle()
                     .trim(from: 0, to: min(1, max(0, CGFloat(frac))))
                     .stroke(
-                        palette.accent,
+                        palette.accent.opacity(ringOpacity),
                         style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
                     )
                     .frame(width: ringDiameter, height: ringDiameter)
                     .rotationEffect(.degrees(-90))
+            } else if style == .history {
+                Circle()
+                    .stroke(palette.secondaryText(for: .dark).opacity(0.25), lineWidth: 2)
+                    .frame(width: ringDiameter, height: ringDiameter)
+                    .overlay(
+                        Image(systemName: "clock")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(palette.secondaryText(for: .dark).opacity(0.5))
+                            .offset(y: -ringDiameter / 2 + 10)
+                    )
             }
 
-            TimelineView(.animation(minimumInterval: isPlaying ? 1 / 30 : 1, paused: false)) { context in
+            TimelineView(.animation(minimumInterval: shouldSpin ? 1 / 30 : 1, paused: false)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
-                let cycle: Double = 12
-                let degrees = isPlaying ? (t.truncatingRemainder(dividingBy: cycle) / cycle) * 360 : 0
+                let degrees = shouldSpin
+                    ? (t.truncatingRemainder(dividingBy: spinPeriod) / spinPeriod) * 360
+                    : (style == .history ? (t.truncatingRemainder(dividingBy: 120) / 120) * 8 : 0)
 
                 ZStack {
                     Circle()
@@ -52,10 +85,8 @@ struct SpinningRecordView: View {
                             )
                         )
                         .frame(width: diameter, height: diameter)
-                        .overlay(
-                            Circle()
-                                .stroke(Color.black.opacity(0.5), lineWidth: 2)
-                        )
+                        .overlay(Circle().stroke(Color.black.opacity(0.5), lineWidth: 2))
+                        .opacity(style == .history ? 0.88 : 1)
 
                     ForEach(0..<28, id: \.self) { i in
                         Circle()
@@ -83,7 +114,7 @@ struct SpinningRecordView: View {
                     .frame(width: labelDiameter, height: labelDiameter)
                     .overlay(
                         Circle()
-                            .stroke(palette.accent.opacity(0.35), lineWidth: 1)
+                            .stroke(palette.accent.opacity(style == .live ? 0.35 : 0.15), lineWidth: 1)
                     )
 
                     Circle()
@@ -103,7 +134,16 @@ struct SpinningRecordView: View {
         }
         .frame(width: ringDiameter, height: ringDiameter)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isPlaying ? "Now playing, spinning record" : "Paused record")
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var accessibilityText: String {
+        switch style {
+        case .live where isPlaying: return "Now playing, spinning record"
+        case .live: return "Paused record"
+        case .history: return "Last listened, record artwork"
+        case .idle: return "No recent playback"
+        }
     }
 }
 
@@ -126,6 +166,7 @@ private struct RecordLabelArtwork<Content: View>: View, Equatable {
     ZStack {
         Color(hexString: "#0F0F10").ignoresSafeArea()
         SpinningRecordView(
+            style: .live,
             isPlaying: true,
             artworkURL: "https://picsum.photos/seed/previewvinyl/600/600",
             progressFraction: 0.42

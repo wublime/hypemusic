@@ -1,138 +1,177 @@
 import MusicKit
 import SwiftUI
 
-// MARK: - Fire reaction (shared by reel + compact layouts)
-
-struct FireButton: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.appPalette) private var palette
-    let didReact: Bool
-    let fireCount: Int
-    /// Larger tap target and typography for the full-screen feed card.
-    var prominent: Bool = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            if prominent {
-                fireLabel
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .background(palette.card(for: colorScheme))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14)
-                            .stroke(didReact ? palette.accent : Color.clear, lineWidth: 2)
-                    )
-            } else {
-                fireLabel
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.6))
-                    .clipShape(Capsule())
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(didReact ? "Remove fire reaction" : "React with fire")
-        .accessibilityHint("Double tap to toggle your reaction")
-    }
-
-    private var fireLabel: some View {
-        HStack(spacing: prominent ? 8 : 6) {
-            Image(systemName: didReact ? "flame.fill" : "flame")
-                .font(.system(size: prominent ? 22 : 16, weight: .semibold))
-                .foregroundColor(didReact ? palette.accent : palette.secondaryText(for: colorScheme))
-            Text("\(fireCount)")
-                .font(prominent ? .system(size: 16, weight: .bold) : .system(size: 12, weight: .semibold))
-                .foregroundColor(didReact ? palette.accent : palette.secondaryText(for: colorScheme))
-        }
-    }
-}
-
 // MARK: - Full-screen reel card (used by TapInFeedView)
 
 struct FriendNowPlayingCard: View {
     let entry: FriendNowPlaying
-    /// Passed for the signed-in user's row when Apple Music is the feed source.
+    /// Width of the reel page from `TapInFeedView` — required so paging scroll does not lay out unbounded width.
+    var contentWidth: CGFloat
+    var contentHeight: CGFloat
     var liveArtwork: MusicKit.Artwork? = nil
-    /// Shown on your row when Spotify or Apple Music powers the feed.
     var musicService: AppUser.FeedMusicService? = nil
-    var onFireTapped: () -> Void
+    var isPreviewPlaying: Bool = false
+    var isSavedForLater: Bool = false
+    var isResolvingAlbum: Bool = false
+    let onPreview: () -> Void
+    let onOpenInMusic: () -> Void
+    let onListenLater: () -> Void
+    let onReviewAlbum: () -> Void
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
+    private var vinylStyle: FeedVinylStyle {
+        switch entry.playbackState {
+        case .live: return .live
+        case .history: return .history
+        case .idle: return .idle
+        }
+    }
+
     private var progressTimelineInterval: Double {
-        entry.isPlaying && (entry.durationMs ?? 0) > 0 ? 1.0 / 30.0 : 1.0
+        entry.showsProgressRing ? 1.0 / 30.0 : 1.0
     }
 
     var body: some View {
-        VStack(spacing: 18) {
-            Spacer(minLength: 0)
+        ZStack(alignment: .top) {
+            FeedBlurredBackground(artworkURL: entry.artworkURL, fallbackArtwork: liveArtwork)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
 
-            VStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: 14))
-                        .foregroundColor(palette.accent.opacity(0.9))
-                    Text(entry.username)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(palette.accent)
+            VStack(spacing: 0) {
+                header
+                    .padding(.top, 52)
+
+                Spacer(minLength: 8)
+
+                TimelineView(.animation(minimumInterval: progressTimelineInterval, paused: false)) { context in
+                    SpinningRecordView(
+                        style: vinylStyle,
+                        isPlaying: entry.isPlaying,
+                        artworkURL: entry.artworkURL,
+                        fallbackArtwork: liveArtwork,
+                        progressFraction: entry.progressFraction(at: context.date)
+                    )
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(palette.card(for: colorScheme))
-                .clipShape(Capsule())
 
-                HStack(spacing: 8) {
-                    if let musicService {
-                        MusicServiceBadge(service: musicService)
+                Spacer(minLength: 16)
+
+                trackInfo
+                    .padding(.horizontal, 24)
+
+                if entry.playbackState == .live, !entry.isPlaying, entry.durationMs != nil {
+                    Text("Paused")
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(1.2)
+                        .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.9))
+                        .padding(.top, 12)
+                        .padding(.bottom, 4)
+                }
+
+                FeedActionBar(
+                    entry: entry,
+                    contentWidth: actionBarWidth,
+                    isPreviewPlaying: isPreviewPlaying,
+                    isSavedForLater: isSavedForLater,
+                    isResolvingAlbum: isResolvingAlbum,
+                    onPreview: onPreview,
+                    onOpenInMusic: onOpenInMusic,
+                    onListenLater: onListenLater,
+                    onReviewAlbum: onReviewAlbum
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, FeedLayout.actionBarChromePadding)
+            }
+            .frame(width: contentWidth, height: contentHeight, alignment: .top)
+        }
+        .frame(width: contentWidth, height: contentHeight, alignment: .top)
+    }
+
+    private var actionBarWidth: CGFloat {
+        max(0, contentWidth - 32)
+    }
+
+    /// Own-card preferred service from the feed, otherwise the row's `musicSource`.
+    private var displayMusicService: AppUser.FeedMusicService? {
+        musicService ?? entry.musicSource
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 10) {
+            FeedFriendAvatar(
+                avatarURL: entry.avatarURL,
+                username: entry.username,
+                isLive: entry.statusShowsLiveDot
+            )
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.username)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(palette.primaryText(for: colorScheme))
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    if let displayMusicService {
+                        MusicServiceBadge(service: displayMusicService, compact: true)
+                            .layoutPriority(1)
                     }
                     if let status = entry.statusLabel {
-                        Text(status)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.9))
+                        statusPill(status)
+                            .layoutPriority(0)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            TimelineView(.animation(minimumInterval: progressTimelineInterval, paused: false)) { context in
-                SpinningRecordView(
-                    isPlaying: entry.isPlaying,
-                    artworkURL: entry.artworkURL,
-                    fallbackArtwork: liveArtwork,
-                    progressFraction: entry.progressFraction(at: context.date)
-                )
-            }
-
-            VStack(spacing: 6) {
-                Text(entry.songTitle)
-                    .font(.system(size: 22, weight: .black))
-                    .foregroundColor(palette.primaryText(for: colorScheme))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-
-                Text(entry.artistName)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(palette.secondaryText(for: colorScheme))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-            }
-            .padding(.horizontal, 12)
-
-            if entry.playbackState == .live, !entry.isPlaying, entry.allowsFireReaction {
-                Text("Paused")
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(1.2)
-                    .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.9))
-            }
-
-            if entry.allowsFireReaction {
-                FireButton(didReact: entry.didReact, fireCount: entry.fireCount, prominent: true, action: onFireTapped)
-            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+    }
+
+    private func statusPill(_ text: String) -> some View {
+        HStack(spacing: 5) {
+            if entry.statusShowsLiveDot {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 6, height: 6)
+            }
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.95))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(palette.card(for: colorScheme).opacity(0.6))
+        .clipShape(Capsule())
+    }
+
+    private var trackInfo: some View {
+        VStack(spacing: 6) {
+            Text(entry.songTitle)
+                .font(.system(size: 26, weight: .black))
+                .foregroundColor(palette.primaryText(for: colorScheme))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+
+            Text(entry.artistName)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundColor(palette.secondaryText(for: colorScheme))
+                .multilineTextAlignment(.center)
+                .lineLimit(1)
+
+            if let album = entry.albumTitle, !album.isEmpty {
+                Text(album)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.75))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
@@ -140,40 +179,37 @@ struct FriendNowPlayingCard: View {
 
 struct FriendNowPlayingCompact: View {
     let entry: FriendNowPlaying
-    let onFireTapped: () -> Void
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 16)
-                .fill(palette.card(for: colorScheme))
-                .overlay(
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(entry.songTitle)
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundColor(palette.primaryText(for: colorScheme))
-                            .lineLimit(1)
-                        Text("\(entry.artistName) • \(entry.username)")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(palette.secondaryText(for: colorScheme))
-                            .lineLimit(1)
-                        Spacer()
-                    }
-                    .padding(16)
-                )
-
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    if entry.allowsFireReaction {
-                        FireButton(didReact: entry.didReact, fireCount: entry.fireCount, prominent: false, action: onFireTapped)
-                    }
+        HStack(spacing: 12) {
+            FeedFriendAvatar(
+                avatarURL: entry.avatarURL,
+                username: entry.username,
+                isLive: entry.statusShowsLiveDot,
+                size: 44
+            )
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.songTitle)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(palette.primaryText(for: colorScheme))
+                    .lineLimit(1)
+                Text(entry.artistName)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(palette.secondaryText(for: colorScheme))
+                    .lineLimit(1)
+                if let status = entry.statusLabel {
+                    Text(status)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(palette.accent.opacity(0.9))
                 }
-                .padding(16)
             }
+            Spacer()
         }
+        .padding(14)
+        .background(palette.card(for: colorScheme))
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 }
@@ -181,15 +217,23 @@ struct FriendNowPlayingCompact: View {
 #Preview("Reel card") {
     ZStack {
         AppPalette(preference: .tapIn).background(for: .dark).ignoresSafeArea()
-        FriendNowPlayingCard(entry: .previewPlaying) {}
-            .padding(.horizontal, 20)
+        FriendNowPlayingCard(
+            entry: .previewPlaying,
+            contentWidth: 390,
+            contentHeight: 640,
+            onPreview: {},
+            onOpenInMusic: {},
+            onListenLater: {},
+            onReviewAlbum: {}
+        )
+        .padding(.horizontal, 20)
     }
 }
 
 #Preview("Compact") {
     ZStack {
         AppPalette(preference: .tapIn).background(for: .dark).ignoresSafeArea()
-        FriendNowPlayingCompact(entry: .previewPlaying) {}
+        FriendNowPlayingCompact(entry: .previewHistory)
             .padding(20)
     }
 }

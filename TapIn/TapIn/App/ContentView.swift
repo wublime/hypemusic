@@ -9,6 +9,8 @@ struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
+    private var isFeedTab: Bool { selectedTab == 1 }
+
     /// Restarts Apple listening sync when token or music-service connection/preference changes.
     private var listeningSyncTaskKey: String {
         let token = auth.accessToken ?? ""
@@ -26,7 +28,9 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                palette.background(for: colorScheme).ignoresSafeArea()
+                if !isFeedTab {
+                    palette.background(for: colorScheme).ignoresSafeArea()
+                }
 
                 Group {
                     switch selectedTab {
@@ -50,10 +54,11 @@ struct ContentView: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 BottomTabBar(
                     selectedTab: $selectedTab,
                     colorScheme: colorScheme,
+                    useTranslucentBackground: isFeedTab,
                     searchAction: {
                         showSearchSheet = true
                     }
@@ -83,21 +88,24 @@ struct ContentView: View {
                 .environmentObject(auth)
             }
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Image(systemName: "calendar")
-                        .foregroundColor(palette.primaryText(for: colorScheme))
-                }
-                ToolbarItem(placement: .principal) {
-                    Text(principalTitle)
-                        .font(.system(size: 22, weight: .black))
-                        .foregroundColor(palette.primaryText(for: colorScheme))
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Image(systemName: "gearshape")
-                        .foregroundColor(palette.primaryText(for: colorScheme))
+                if !isFeedTab {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        Image(systemName: "calendar")
+                            .foregroundColor(palette.primaryText(for: colorScheme))
+                    }
+                    ToolbarItem(placement: .principal) {
+                        Text(principalTitle)
+                            .font(.system(size: 22, weight: .black))
+                            .foregroundColor(palette.primaryText(for: colorScheme))
+                    }
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Image(systemName: "gearshape")
+                            .foregroundColor(palette.primaryText(for: colorScheme))
+                    }
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(isFeedTab ? .hidden : .visible, for: .navigationBar)
             .toolbarBackground(homeToolbarBackgroundVisibility, for: .navigationBar)
             .toolbarBackground(palette.background(for: colorScheme), for: .navigationBar)
             .toolbarColorScheme(colorScheme, for: .navigationBar)
@@ -106,7 +114,6 @@ struct ContentView: View {
 
     private var principalTitle: String {
         switch selectedTab {
-        case 1: return "tap in"
         case 3: return "alerts"
         case 4: return "profile"
         default: return "tap in"
@@ -122,50 +129,69 @@ struct ContentView: View {
 struct BottomTabBar: View {
     @Binding var selectedTab: Int
     var colorScheme: ColorScheme
+    var useTranslucentBackground: Bool = false
     var searchAction: () -> Void
     @Environment(\.appPalette) private var palette
 
     private var accent: Color { palette.accent }
-    private let centerButtonDiameter: CGFloat = 56
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Rectangle()
-                .fill(palette.tabBarSurface(for: colorScheme))
-                .overlay(
-                    Rectangle()
-                        .fill(palette.tabBarTopHairline(for: colorScheme))
-                        .frame(height: 0.5),
-                    alignment: .top
-                )
-                .ignoresSafeArea(edges: .bottom)
+        VStack(spacing: 0) {
+            Spacer().frame(height: FeedLayout.searchButtonProtrusion)
 
-            HStack(alignment: .center, spacing: 0) {
-                TabButton(index: 0, title: "Home", system: "house", selectedTab: $selectedTab, accent: accent, colorScheme: colorScheme)
-                TabButton(index: 1, title: "Tap In", system: "hand.tap.fill", selectedTab: $selectedTab, accent: accent, colorScheme: colorScheme)
-                Spacer().frame(width: centerButtonDiameter + 16)
-                TabButton(index: 3, title: "Alerts", system: "bell", selectedTab: $selectedTab, accent: accent, colorScheme: colorScheme)
-                TabButton(index: 4, title: "Profile", system: "person", selectedTab: $selectedTab, accent: accent, colorScheme: colorScheme)
-            }
-            .padding(.horizontal, 24)
-            .frame(height: 64)
-        }
-        .frame(height: 80)
-        .overlay(
-            Button(action: searchAction) {
-                ZStack {
-                    Circle()
-                        .fill(accent)
-                        .frame(width: centerButtonDiameter, height: centerButtonDiameter)
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 22, weight: .black))
-                        .foregroundColor(.black)
+            ZStack(alignment: .top) {
+                HStack(alignment: .center, spacing: 0) {
+                    TabButton(index: 0, title: "Home", system: "house", selectedTab: $selectedTab, accent: accent, colorScheme: colorScheme)
+                    TabButton(index: 1, title: "Tap In", system: "hand.tap.fill", selectedTab: $selectedTab, accent: accent, colorScheme: colorScheme)
+                    Spacer().frame(width: FeedLayout.centerButtonDiameter + 16)
+                    TabButton(index: 3, title: "Alerts", system: "bell", selectedTab: $selectedTab, accent: accent, colorScheme: colorScheme)
+                    TabButton(index: 4, title: "Profile", system: "person", selectedTab: $selectedTab, accent: accent, colorScheme: colorScheme)
                 }
+                .padding(.horizontal, 16)
+                .frame(height: FeedLayout.tabBarContentHeight)
+                .background { tabBarCapsuleBackground }
+                .overlay {
+                    Capsule()
+                        .stroke(palette.tabBarTopHairline(for: colorScheme), lineWidth: 0.5)
+                }
+                .padding(.horizontal, FeedLayout.tabBarHorizontalInset)
+
+                searchButton
+                    .frame(maxWidth: .infinity)
+                    .offset(y: -FeedLayout.searchButtonProtrusion)
             }
-            .accessibilityLabel("Search albums")
-            .shadow(color: Color.black.opacity(0.4), radius: 10, x: 0, y: 6)
-            .offset(y: -20)
-        )
+
+            Spacer().frame(height: FeedLayout.tabBarBottomPadding)
+        }
+        .frame(height: FeedLayout.bottomChromeHeight)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var tabBarCapsuleBackground: some View {
+        if useTranslucentBackground {
+            Capsule().fill(.ultraThinMaterial)
+        } else {
+            Capsule().fill(palette.tabBarSurface(for: colorScheme))
+        }
+    }
+
+    private var searchButton: some View {
+        Button(action: searchAction) {
+            ZStack {
+                Circle()
+                    .fill(accent)
+                    .frame(
+                        width: FeedLayout.centerButtonDiameter,
+                        height: FeedLayout.centerButtonDiameter
+                    )
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: FeedLayout.searchButtonIconSize, weight: .black))
+                    .foregroundColor(.black)
+            }
+        }
+        .accessibilityLabel("Search albums")
+        .shadow(color: Color.black.opacity(0.4), radius: 10, x: 0, y: 6)
     }
 }
 

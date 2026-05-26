@@ -6,15 +6,35 @@ struct TapInFeedView: View {
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
-    @State private var feedLiveArtwork: MusicKit.Artwork?
 
-    private var items: [FriendNowPlaying] { networkManager.friendFeed }
+    @ObservedObject private var listenLater = ListenLaterStore.shared
+    @ObservedObject private var previewPlayer = FeedPreviewPlayer.shared
+
+    @State private var feedLiveArtwork: MusicKit.Artwork?
+    @State private var scrolledEntryId: String?
+    @State private var reviewAlbum: Album?
+    @State private var isResolvingAlbum = false
+    @State private var showSwipeHint = !UserDefaults.standard.bool(forKey: Self.swipeHintDismissedKey)
+
+    private static let swipeHintDismissedKey = "tapin.feed.swipeHintDismissed"
+
+    private var sortedItems: [FriendNowPlaying] {
+        let me = auth.currentUser?.id
+        let mine = networkManager.friendFeed.filter { $0.id == me }
+        let others = networkManager.friendFeed
+            .filter { $0.id != me }
+            .sorted { $0.feedSortRank < $1.feedSortRank }
+        return mine + others
+    }
+
+    private var listeningCount: Int {
+        networkManager.friendFeed.filter { $0.playbackState == .live && ($0.isPlaying || $0.isAppActive) }.count
+    }
 
     private var activeFeedService: AppUser.FeedMusicService? {
         auth.currentUser?.effectiveFeedService
     }
 
-    /// Re-run feed-local artwork refresh when auth or preferred music service changes.
     private var feedArtworkTaskKey: String {
         let token = auth.accessToken ?? ""
         let service = auth.currentUser?.primary_music_service ?? ""
@@ -24,55 +44,104 @@ struct TapInFeedView: View {
 
     var body: some View {
         GeometryReader { geo in
-            ZStack(alignment: .topLeading) {
-                if items.isEmpty {
+            ZStack {
+                if sortedItems.isEmpty {
                     emptyState(width: geo.size.width, height: geo.size.height)
                 } else {
                     verticalReelScroll(geo: geo)
+                    pageIndicator
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("TAP IN")
-                        .font(.system(size: 11, weight: .black))
-                        .tracking(1.5)
-                        .foregroundColor(palette.secondaryText(for: colorScheme))
-                    if let service = activeFeedService {
-                        HStack(spacing: 8) {
-                            Text(yourFeedStatusText)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.85))
-                            MusicServiceBadge(service: service, compact: true)
-                        }
-                    } else if auth.currentUser != nil {
-                        Text(feedStatusSubtitle)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.85))
-                    } else {
-                        Text("Sign in to go live")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.85))
-                    }
+                if showSwipeHint, sortedItems.count > 1 {
+                    swipeHint
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 16)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
+
+                feedHeader
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.horizontal, 20)
+                    .safeAreaPadding(.top, 8)
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .refreshable {
+            await networkManager.fetchFriendFeed(accessToken: auth.accessToken)
+        }
         .task(id: feedArtworkTaskKey) {
             refreshFeedLiveArtwork()
             await pollFeedLiveArtworkWhileVisible()
             feedLiveArtwork = nil
         }
+        .onDisappear {
+            previewPlayer.stop()
+        }
+        .sheet(item: $reviewAlbum) { album in
+            AlbumDetailSheet(album: album)
+                .environmentObject(auth)
+        }
     }
 
-    private var yourFeedStatusText: String {
-        if let row = items.first(where: { $0.id == auth.currentUser?.id }),
-           let label = row.statusLabel {
-            return label
+    private var feedHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("TAP IN")
+                    .font(.system(size: 11, weight: .black))
+                    .tracking(1.5)
+                    .foregroundColor(palette.secondaryText(for: colorScheme))
+                Spacer()
+                if listeningCount > 0 {
+                    Text("\(listeningCount) listening")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(palette.accent.opacity(0.9))
+                }
+            }
+
+            if auth.currentUser == nil {
+                Text("Sign in to go live")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.85))
+            } else if activeFeedService == nil {
+                Text(feedStatusSubtitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.85))
+            }
         }
-        return "You’re live"
+    }
+
+    private var pageIndicator: some View {
+        HStack {
+            Spacer()
+            VStack(spacing: 6) {
+                ForEach(sortedItems) { entry in
+                    Circle()
+                        .fill(entry.id == scrolledEntryId ? palette.accent : palette.secondaryText(for: colorScheme).opacity(0.35))
+                        .frame(width: entry.id == scrolledEntryId ? 7 : 5, height: entry.id == scrolledEntryId ? 7 : 5)
+                }
+            }
+            .padding(.trailing, 10)
+            .safeAreaPadding(.top, 52)
+        }
+    }
+
+    private var swipeHint: some View {
+        Button {
+            showSwipeHint = false
+            UserDefaults.standard.set(true, forKey: Self.swipeHintDismissedKey)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.up")
+                Text("Swipe for more")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.8))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(palette.card(for: colorScheme).opacity(0.7))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var feedStatusSubtitle: String {
@@ -87,15 +156,20 @@ struct TapInFeedView: View {
     }
 
     private func emptyState(width: CGFloat, height: CGFloat) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             Spacer()
             Image(systemName: "waveform.path")
                 .font(.system(size: 40, weight: .light))
                 .foregroundColor(palette.accent.opacity(0.7))
-            Text("Sign in and connect Spotify or Apple Music\nto see your live playback.")
+            Text("Connect Spotify or Apple Music\nto show up here.")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundColor(palette.secondaryText(for: colorScheme))
                 .multilineTextAlignment(.center)
+            Text("Invite friends — when they join, their live and recent listens appear in this feed.")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.75))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
             Spacer()
         }
         .frame(width: width, height: height)
@@ -128,6 +202,21 @@ struct TapInFeedView: View {
         }
     }
 
+    private func openReview(for entry: FriendNowPlaying) {
+        guard !isResolvingAlbum else { return }
+        isResolvingAlbum = true
+        Task {
+            defer { isResolvingAlbum = false }
+            do {
+                if let album = try await FeedAlbumResolver.resolveAlbum(for: entry) {
+                    reviewAlbum = album
+                }
+            } catch {
+                print("[TapInFeedView] album resolve failed: \(error)")
+            }
+        }
+    }
+
     @ViewBuilder
     private func verticalReelScroll(geo: GeometryProxy) -> some View {
         let pageHeight = geo.size.height
@@ -135,50 +224,56 @@ struct TapInFeedView: View {
 
         if #available(iOS 17.0, *) {
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 0) {
-                    ForEach(items) { entry in
-                        FriendNowPlayingCard(
-                            entry: entry,
-                            liveArtwork: liveArtwork(for: entry),
-                            musicService: musicService(for: entry)
-                        ) {
-                            Task {
-                                await networkManager.toggleFireReaction(
-                                    forFriendId: entry.id,
-                                    accessToken: auth.accessToken
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .frame(width: pageWidth, height: pageHeight)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(sortedItems) { entry in
+                        card(for: entry, pageWidth: pageWidth, pageHeight: pageHeight)
+                            .frame(width: pageWidth, height: pageHeight, alignment: .topLeading)
+                            .id(entry.id)
                     }
                 }
+                .frame(width: pageWidth)
                 .scrollTargetLayout()
             }
             .scrollTargetBehavior(.paging)
-        } else {
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 0) {
-                    ForEach(items) { entry in
-                        FriendNowPlayingCard(
-                            entry: entry,
-                            liveArtwork: liveArtwork(for: entry),
-                            musicService: musicService(for: entry)
-                        ) {
-                            Task {
-                                await networkManager.toggleFireReaction(
-                                    forFriendId: entry.id,
-                                    accessToken: auth.accessToken
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .frame(width: pageWidth)
-                        .frame(minHeight: pageHeight)
-                    }
+            .scrollPosition(id: $scrolledEntryId)
+            .clipped()
+            .onAppear {
+                if scrolledEntryId == nil {
+                    scrolledEntryId = sortedItems.first?.id
                 }
             }
+        } else {
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(sortedItems.enumerated()), id: \.element.id) { index, entry in
+                        card(for: entry, pageWidth: pageWidth, pageHeight: pageHeight)
+                            .frame(width: pageWidth, height: pageHeight, alignment: .topLeading)
+                            .id(entry.id)
+                            .onAppear { scrolledEntryId = entry.id }
+                    }
+                }
+                .frame(width: pageWidth)
+            }
+            .clipped()
         }
+    }
+
+    @ViewBuilder
+    private func card(for entry: FriendNowPlaying, pageWidth: CGFloat, pageHeight: CGFloat) -> some View {
+        FriendNowPlayingCard(
+            entry: entry,
+            contentWidth: pageWidth,
+            contentHeight: pageHeight,
+            liveArtwork: liveArtwork(for: entry),
+            musicService: musicService(for: entry),
+            isPreviewPlaying: previewPlayer.playingEntryId == entry.id,
+            isSavedForLater: listenLater.contains(entry: entry),
+            isResolvingAlbum: isResolvingAlbum,
+            onPreview: { previewPlayer.togglePreview(for: entry) },
+            onOpenInMusic: { FeedMusicLinks.openInMusicApp(entry: entry) },
+            onListenLater: { _ = listenLater.toggle(entry: entry) },
+            onReviewAlbum: { openReview(for: entry) }
+        )
     }
 }
 

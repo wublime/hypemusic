@@ -14,9 +14,8 @@ struct FriendNowPlaying: Identifiable, Equatable {
     var artistName: String
     /// Album / track artwork URL from the API (`https://` or device-local `musicKit://`).
     var artworkURL: String
+    var avatarURL: String?
     var isPlaying: Bool
-    var fireCount: Int
-    var didReact: Bool
     var progressMs: Int?
     var durationMs: Int?
     var progressSnapshotMs: Int64?
@@ -24,6 +23,7 @@ struct FriendNowPlaying: Identifiable, Equatable {
     var musicSource: AppUser.FeedMusicService?
     /// Provider-native track id (Spotify track id or Apple Music catalog id).
     var sourceTrackID: String?
+    var spotifyAlbumId: String?
     var isrc: String?
     var previewURL: String?
     var albumTitle: String?
@@ -31,7 +31,11 @@ struct FriendNowPlaying: Identifiable, Equatable {
     var lastListenedAt: Date?
     var isAppActive: Bool
 
-    /// Smooth progress ring: extrapolates from Spotify snapshot when playing.
+    var isLiveNow: Bool {
+        playbackState == .live && (isPlaying || isAppActive)
+    }
+
+    /// Smooth progress ring: extrapolates from snapshot when live and playing.
     func progressFraction(at date: Date) -> Double? {
         guard playbackState == .live,
               let d = durationMs, d > 0,
@@ -43,9 +47,13 @@ struct FriendNowPlaying: Identifiable, Equatable {
         return Double(pos) / Double(d)
     }
 
-    /// Fire only for real track rows (connect / idle placeholders omit duration).
-    var allowsFireReaction: Bool {
-        (durationMs ?? 0) > 0 && playbackState != .idle
+    var showsProgressRing: Bool {
+        playbackState == .live && isPlaying && (durationMs ?? 0) > 0
+    }
+
+    var resolvedArtworkURL: String? {
+        let trimmed = artworkURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// Badge under the username (Now playing / Active now / Last listened …).
@@ -72,22 +80,29 @@ struct FriendNowPlaying: Identifiable, Equatable {
         }
     }
 
+    var statusShowsLiveDot: Bool {
+        playbackState == .live && (isAppActive || isPlaying)
+    }
+
     private var lastListenedRelativeText: String? {
         guard let date = lastListenedAt else { return nil }
         let seconds = max(0, Int(Date().timeIntervalSince(date)))
-        if seconds < 60 {
-            return "just now"
-        }
+        if seconds < 60 { return "just now" }
         let minutes = seconds / 60
-        if minutes < 60 {
-            return "\(minutes)m ago"
-        }
+        if minutes < 60 { return "\(minutes)m ago" }
         let hours = minutes / 60
-        if hours < 24 {
-            return "\(hours)h ago"
+        if hours < 24 { return "\(hours)h ago" }
+        return "\(hours / 24)d ago"
+    }
+
+    /// Sort rank for feed ordering (lower = higher in feed).
+    var feedSortRank: Int {
+        switch playbackState {
+        case .live where isPlaying: return 0
+        case .live: return 1
+        case .history: return 2
+        case .idle: return 3
         }
-        let days = hours / 24
-        return "\(days)d ago"
     }
 }
 
@@ -98,14 +113,14 @@ extension FriendNowPlaying {
         songTitle = dto.song_title
         artistName = dto.artist_name
         artworkURL = dto.artwork_url
+        avatarURL = dto.avatar_url
         isPlaying = dto.is_playing
-        fireCount = dto.fire_count
-        didReact = dto.viewer_reacted
         progressMs = dto.progress_ms
         durationMs = dto.duration_ms
         progressSnapshotMs = dto.progress_snapshot_ms
         musicSource = dto.music_source.flatMap { AppUser.FeedMusicService(rawValue: $0) }
         sourceTrackID = dto.source_track_id
+        spotifyAlbumId = dto.spotify_album_id
         isrc = dto.isrc
         previewURL = dto.preview_url
         albumTitle = dto.album_title
@@ -132,14 +147,14 @@ extension FriendNowPlaying {
         songTitle: "FE!N",
         artistName: "Travis Scott",
         artworkURL: "https://picsum.photos/seed/tapinpreview/600/600",
+        avatarURL: nil,
         isPlaying: true,
-        fireCount: 12,
-        didReact: false,
         progressMs: 45_000,
         durationMs: 220_000,
         progressSnapshotMs: Int64(Date().timeIntervalSince1970 * 1000),
         musicSource: .spotify,
         sourceTrackID: "preview-track-id",
+        spotifyAlbumId: "preview-album-id",
         isrc: "USUM72210414",
         previewURL: nil,
         albumTitle: "UTOPIA",
@@ -154,14 +169,14 @@ extension FriendNowPlaying {
         songTitle: "Efecto",
         artistName: "Bad Bunny",
         artworkURL: "https://picsum.photos/seed/tapinhistory/600/600",
+        avatarURL: nil,
         isPlaying: false,
-        fireCount: 3,
-        didReact: false,
         progressMs: 0,
         durationMs: 213_000,
         progressSnapshotMs: Int64(Date().timeIntervalSince1970 * 1000),
         musicSource: .appleMusic,
         sourceTrackID: "1622045954",
+        spotifyAlbumId: nil,
         isrc: nil,
         previewURL: nil,
         albumTitle: "Un Verano Sin Ti",

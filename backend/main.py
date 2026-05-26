@@ -11,6 +11,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from typing import Any
 
 import httpx
 import uvicorn
@@ -102,22 +103,14 @@ from schemas import (
 from spotify_service import spotify_service
 from spotify_user import (
     fetch_currently_playing,
+    fetch_recently_played,
     parse_currently_playing_payload,
+    parse_recently_played_payload,
     refresh_user_access_token,
 )
 
 LISTENING_STALE_SECONDS = 45
 PRESENCE_ONLINE_SECONDS = 90
-
-# Per ``friend_id`` (``str`` user UUID) fire counts. Solo dev: only your row appears;
-# when you add friends, any authenticated user can react to any listed ``user_id``.
-NOW_PLAYING_REACTIONS: dict[str, dict[str, int | bool]] = {}
-
-
-def _reaction_row(friend_id: str) -> dict[str, int | bool]:
-    if friend_id not in NOW_PLAYING_REACTIONS:
-        NOW_PLAYING_REACTIONS[friend_id] = {"fire_count": 0, "viewer_reacted": False}
-    return NOW_PLAYING_REACTIONS[friend_id]
 
 
 def _utc_timestamp() -> str:
@@ -359,6 +352,73 @@ def _now_playing_rows_for_user(
     return _spotify_feed_rows(user, db, viewer_id=viewer_id)
 
 
+def _spotify_history_feed_row(
+    user: User,
+    parsed: dict[str, Any],
+    *,
+    viewer_id: uuid.UUID | None,
+) -> dict:
+    played_at_raw = parsed.get("played_at")
+    if played_at_raw:
+        raw = str(played_at_raw).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        last_listened_at = datetime.fromisoformat(raw)
+        if last_listened_at.tzinfo is None:
+            last_listened_at = last_listened_at.replace(tzinfo=timezone.utc)
+    else:
+        snap = int(parsed.get("progress_snapshot_ms") or 0)
+        if snap > 0:
+            last_listened_at = datetime.fromtimestamp(snap / 1000.0, tz=timezone.utc)
+        else:
+            last_listened_at = datetime.now(timezone.utc)
+
+    snap = int(parsed.get("progress_snapshot_ms") or 0)
+    if snap <= 0:
+        snap = int(last_listened_at.timestamp() * 1000)
+    duration = parsed.get("duration_ms")
+    duration_val = int(duration) if duration else None
+
+    return _feed_row(
+        user,
+        song_title=str(parsed["song_title"]),
+        artist_name=str(parsed.get("artist_name") or "Unknown artist"),
+        artwork_url=str(parsed.get("artwork_url") or ""),
+        is_playing=False,
+        progress_ms=0,
+        duration_ms=duration_val if duration_val and duration_val > 0 else None,
+        progress_snapshot_ms=snap,
+        music_source="spotify",
+        source_track_id=parsed.get("source_track_id"),
+        isrc=parsed.get("isrc"),
+        preview_url=parsed.get("preview_url"),
+        album_title=parsed.get("album_title"),
+        spotify_album_id=parsed.get("spotify_album_id"),
+        playback_state="history",
+        is_app_active=_user_is_app_active(user),
+        last_listened_at=_iso_dt(last_listened_at),
+        updated_at=_iso_dt(last_listened_at),
+    )
+
+
+def _spotify_recently_played_feed_rows(
+    user: User,
+    access_token: str,
+    *,
+    viewer_id: uuid.UUID | None,
+) -> list[dict] | None:
+    body, status = fetch_recently_played(access_token)
+    if status != 200 or not body:
+        return None
+    parsed = parse_recently_played_payload(body)
+    if not parsed:
+        return None
+    title = str(parsed.get("song_title") or "").strip()
+    if not title or title in ("Playing something else",):
+        return None
+    return [_spotify_history_feed_row(user, parsed, viewer_id=viewer_id)]
+
+
 def _spotify_feed_rows(user: User, db: Session, *, viewer_id: uuid.UUID | None = None) -> list[dict]:
     if not user.spotify_refresh_token:
         return _connect_prompt_feed_row(user, viewer_id=viewer_id)
@@ -407,6 +467,9 @@ def _spotify_feed_rows(user: User, db: Session, *, viewer_id: uuid.UUID | None =
 
     if body is None:
         if status == 204:
+            recent = _spotify_recently_played_feed_rows(user, access, viewer_id=viewer_id)
+            if recent:
+                return recent
             now_ms = int(time.time() * 1000)
             return [
                 _feed_row(
@@ -420,6 +483,7 @@ def _spotify_feed_rows(user: User, db: Session, *, viewer_id: uuid.UUID | None =
                     progress_snapshot_ms=now_ms,
                     music_source="spotify",
                     viewer_id=viewer_id,
+                    playback_state="idle",
                 )
             ]
         return [
@@ -438,6 +502,32 @@ def _spotify_feed_rows(user: User, db: Session, *, viewer_id: uuid.UUID | None =
         ]
 
     parsed = parse_currently_playing_payload(body)
+    title = str(parsed.get("song_title") or "").strip()
+    if title in ("Nothing playing", "Playing something else"):
+        recent = _spotify_recently_played_feed_rows(user, access, viewer_id=viewer_id)
+        if recent:
+            return recent
+        snap = int(parsed.get("progress_snapshot_ms") or 0)
+        if snap <= 0:
+            snap = int(time.time() * 1000)
+        return [
+            _feed_row(
+                user,
+                song_title=title or "Nothing playing",
+                artist_name=str(parsed.get("artist_name") or "Start a track in Spotify"),
+                artwork_url=str(parsed.get("artwork_url") or ""),
+                is_playing=False,
+                progress_ms=int(parsed.get("progress_ms") or 0),
+                duration_ms=int(parsed.get("duration_ms") or 0) or None,
+                progress_snapshot_ms=snap,
+                music_source="spotify",
+                viewer_id=viewer_id,
+                playback_state="idle",
+                is_app_active=_user_is_app_active(user),
+                updated_at=_iso_dt(datetime.fromtimestamp(snap / 1000.0, tz=timezone.utc)),
+            )
+        ]
+
     snap = int(parsed.get("progress_snapshot_ms") or 0)
     if snap <= 0:
         snap = int(time.time() * 1000)
@@ -447,20 +537,21 @@ def _spotify_feed_rows(user: User, db: Session, *, viewer_id: uuid.UUID | None =
     return [
         _feed_row(
             user,
-            song_title=str(parsed["song_title"]),
+            song_title=title,
             artist_name=str(parsed["artist_name"]),
             artwork_url=str(parsed["artwork_url"]),
             is_playing=playing,
             progress_ms=int(parsed["progress_ms"]),
-            duration_ms=int(parsed["duration_ms"]),
+            duration_ms=int(parsed["duration_ms"]) or None,
             progress_snapshot_ms=snap,
             music_source=str(parsed.get("music_source") or "spotify"),
             source_track_id=parsed.get("source_track_id"),
             isrc=parsed.get("isrc"),
             preview_url=parsed.get("preview_url"),
             album_title=parsed.get("album_title"),
+            spotify_album_id=parsed.get("spotify_album_id"),
             viewer_id=viewer_id,
-            playback_state="live" if playing else "idle",
+            playback_state="live",
             is_app_active=_user_is_app_active(user),
             updated_at=updated_at,
         )
@@ -498,6 +589,7 @@ def _feed_row(
     isrc: str | None = None,
     preview_url: str | None = None,
     album_title: str | None = None,
+    spotify_album_id: str | None = None,
     playback_state: str = "live",
     is_app_active: bool = False,
     last_listened_at: str | None = None,
@@ -505,7 +597,6 @@ def _feed_row(
 ) -> dict:
     uid = str(user.id)
     handle = _display_handle(user, viewer_id or user.id)
-    r = _reaction_row(uid)
     row: dict = {
         "user_id": uid,
         "username": handle,
@@ -514,11 +605,11 @@ def _feed_row(
         "artwork_url": artwork_url,
         "is_playing": is_playing,
         "updated_at": updated_at or _utc_timestamp(),
-        "fire_count": int(r["fire_count"]),
-        "viewer_reacted": bool(r["viewer_reacted"]),
         "playback_state": playback_state,
         "is_app_active": is_app_active,
     }
+    if user.avatar_url:
+        row["avatar_url"] = user.avatar_url
     if last_listened_at is not None:
         row["last_listened_at"] = last_listened_at
     if progress_ms is not None:
@@ -538,6 +629,9 @@ def _feed_row(
         normalized = _optional_catalog_str(raw)
         if normalized is not None:
             row[key] = normalized
+    album_id = _optional_catalog_str(spotify_album_id)
+    if album_id is not None:
+        row["spotify_album_id"] = album_id
     return row
 
 
@@ -677,24 +771,6 @@ def get_feed_now_playing(
         db.refresh(friend)
         rows.extend(_now_playing_rows_for_user(friend, db, viewer_id=viewer_id))
     return rows
-
-
-@app.post("/feed/now-playing/{friend_id}/react")
-def react_fire(
-    friend_id: str,
-    current_user: User = Depends(get_current_user),
-):
-    row = _reaction_row(friend_id)
-    was_reacted = bool(row["viewer_reacted"])
-    row["viewer_reacted"] = not was_reacted
-    if row["viewer_reacted"] and not was_reacted:
-        row["fire_count"] = int(row["fire_count"]) + 1
-    elif was_reacted and not row["viewer_reacted"]:
-        row["fire_count"] = max(0, int(row["fire_count"]) - 1)
-    return {
-        "fire_count": int(row["fire_count"]),
-        "viewer_reacted": bool(row["viewer_reacted"]),
-    }
 
 
 def _issue_auth_response(user: User) -> AppleAuthOut:

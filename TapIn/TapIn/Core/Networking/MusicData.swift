@@ -83,8 +83,6 @@ struct FriendNowPlayingDTO: Codable {
     let artwork_url: String
     let is_playing: Bool
     let updated_at: String
-    let fire_count: Int
-    let viewer_reacted: Bool
     let progress_ms: Int?
     let duration_ms: Int?
     let progress_snapshot_ms: Int64?
@@ -94,6 +92,8 @@ struct FriendNowPlayingDTO: Codable {
     let isrc: String?
     let preview_url: String?
     let album_title: String?
+    let avatar_url: String?
+    let spotify_album_id: String?
     /// `live`, `history`, or `idle`
     let playback_state: String?
     let last_listened_at: String?
@@ -102,11 +102,6 @@ struct FriendNowPlayingDTO: Codable {
 
 struct PresenceResponse: Codable {
     let ok: Bool
-}
-
-struct FireReactResponse: Codable {
-    let fire_count: Int
-    let viewer_reacted: Bool
 }
 
 struct AppUser: Codable, Equatable {
@@ -962,26 +957,4 @@ class NetworkManager: ObservableObject {
         }
     }
 
-    func toggleFireReaction(forFriendId id: String, accessToken: String?) async {
-        guard let token = accessToken, !token.isEmpty else { return }
-        var request = URLRequest(url: APIConfig.baseURL.appendingPathComponent("/feed/now-playing/\(id)/react"))
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-        do {
-            let (data, _) = try await URLSession.shared.data(for: request)
-            let response = try JSONDecoder().decode(FireReactResponse.self, from: data)
-            guard let idx = friendFeed.firstIndex(where: { $0.id == id }) else { return }
-            friendFeed[idx].fireCount = response.fire_count
-            friendFeed[idx].didReact = response.viewer_reacted
-        } catch {
-            print("Error toggling fire reaction: \(error)")
-            guard let idx = friendFeed.firstIndex(where: { $0.id == id }) else { return }
-            var row = friendFeed[idx]
-            let was = row.didReact
-            row.didReact = !was
-            row.fireCount = max(0, row.fireCount + (row.didReact ? 1 : -1))
-            friendFeed[idx] = row
-        }
-    }
 }
