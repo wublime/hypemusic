@@ -63,7 +63,7 @@ struct ReviewCommentsSheet: View {
                 composeBar
             }
             .background(palette.background(for: colorScheme))
-            .navigationTitle("Comments")
+            .navigationTitle(review.isSongReview ? "Song · Comments" : "Album · Comments")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

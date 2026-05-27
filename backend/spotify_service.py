@@ -186,6 +186,28 @@ class SpotifyService:
             if isinstance(item, dict)
         ]
 
+    def get_track(self, spotify_id: str) -> dict[str, Any]:
+        """Fetch a Spotify track as a simplified song record."""
+        spotify_id = (spotify_id or "").strip()
+        if not spotify_id:
+            raise HTTPException(status_code=400, detail="Track id is required")
+        payload = self._get_api_json(f"/tracks/{spotify_id}")
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=502, detail="Invalid track response from Spotify")
+        return self._simplify_song(payload)
+
+    def get_track_preview_url(self, spotify_id: str) -> Optional[str]:
+        """Return Spotify's 30s ``preview_url`` for a track id, if available."""
+        spotify_id = (spotify_id or "").strip()
+        if not spotify_id:
+            return None
+        payload = self._get_api_json(f"/tracks/{spotify_id}")
+        preview = payload.get("preview_url")
+        if not preview:
+            return None
+        url = str(preview).strip()
+        return url or None
+
     def get_album(self, spotify_id: str) -> dict[str, Any]:
         """Fetch a Spotify album and its full tracklist.
 

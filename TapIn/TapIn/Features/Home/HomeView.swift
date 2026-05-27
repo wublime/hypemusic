@@ -85,7 +85,7 @@ struct HomeView: View {
     private var droppingThisWeekSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .firstTextBaseline) {
-                Text("DROPPING THIS WEEK")
+                Text("DROPPING SOON")
                     .font(.system(size: 11, weight: .black))
                     .tracking(1.5)
                     .foregroundColor(palette.secondaryText(for: colorScheme))

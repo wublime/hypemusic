@@ -25,7 +25,7 @@ class Release(Base):
 
 
 class Review(Base):
-    """User-written album review keyed by Spotify album id."""
+    """User-written album or song review keyed by Spotify catalog ids."""
 
     __tablename__ = "reviews"
 
@@ -36,8 +36,13 @@ class Review(Base):
         nullable=False,
         index=True,
     )
+    review_kind: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'album'"), index=True
+    )
     spotify_album_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    spotify_track_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
     album_title: Mapped[str] = mapped_column(String(512), nullable=False)
+    parent_album_title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     artist_name: Mapped[str] = mapped_column(String(512), nullable=False)
     image_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     release_date: Mapped[str] = mapped_column(String(32), nullable=False, server_default=text("''"))

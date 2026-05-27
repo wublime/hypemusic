@@ -114,6 +114,21 @@ def ensure_schema() -> None:
                 "ON reviews (spotify_album_id)"
             )
         )
+        review_columns = [
+            ("review_kind", "VARCHAR(16) NOT NULL DEFAULT 'album'"),
+            ("spotify_track_id", "VARCHAR(128)"),
+            ("parent_album_title", "VARCHAR(512)"),
+        ]
+        for col, col_type in review_columns:
+            conn.execute(
+                text(f"ALTER TABLE reviews ADD COLUMN IF NOT EXISTS {col} {col_type}")
+            )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_reviews_spotify_track_id "
+                "ON reviews (spotify_track_id) WHERE spotify_track_id IS NOT NULL"
+            )
+        )
         conn.execute(
             text(
                 """

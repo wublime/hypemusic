@@ -10,7 +10,10 @@ struct FriendNowPlayingCard: View {
     var contentHeight: CGFloat
     var liveArtwork: MusicKit.Artwork? = nil
     var musicService: AppUser.FeedMusicService? = nil
+    /// Viewer's preferred service for the "Open" action (Apple Music / Spotify).
+    var preferredOpenService: AppUser.FeedMusicService? = nil
     var isPreviewPlaying: Bool = false
+    var isPreviewLoading: Bool = false
     var isSavedForLater: Bool = false
     var isResolvingAlbum: Bool = false
     let onPreview: () -> Void
@@ -71,8 +74,10 @@ struct FriendNowPlayingCard: View {
 
                 FeedActionBar(
                     entry: entry,
+                    preferredOpenService: preferredOpenService,
                     contentWidth: actionBarWidth,
                     isPreviewPlaying: isPreviewPlaying,
+                    isPreviewLoading: isPreviewLoading,
                     isSavedForLater: isSavedForLater,
                     isResolvingAlbum: isResolvingAlbum,
                     onPreview: onPreview,

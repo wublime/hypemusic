@@ -6,9 +6,12 @@ private enum FeedActionLayout {
 
 struct FeedActionBar: View {
     let entry: FriendNowPlaying
+    /// Viewer's preferred connected service — controls open button label and destination app.
+    var preferredOpenService: AppUser.FeedMusicService?
     /// Inner width after card horizontal padding — keeps the button row within the page.
     var contentWidth: CGFloat
     var isPreviewPlaying: Bool
+    var isPreviewLoading: Bool
     var isSavedForLater: Bool
     var isResolvingAlbum: Bool
     let onPreview: () -> Void
@@ -26,7 +29,7 @@ struct FeedActionBar: View {
                     title: item.title,
                     systemImage: item.systemImage,
                     isActive: item.isActive,
-                    isLoading: item.isLoading,
+                    isLoading: item.id == "preview" ? isPreviewLoading : item.isLoading,
                     action: item.action
                 )
                 .frame(maxWidth: .infinity)
@@ -50,7 +53,7 @@ struct FeedActionBar: View {
             )
         }
 
-        if FeedMusicLinks.canOpenInMusicApp(entry: entry) {
+        if FeedMusicLinks.canOpenInMusicApp(entry: entry, preferredService: preferredOpenService) {
             items.append(
                 FeedActionItem(
                     id: "open",
@@ -89,11 +92,7 @@ struct FeedActionBar: View {
     }
 
     private var openLabel: String {
-        switch entry.musicSource {
-        case .spotify: return "Spotify"
-        case .appleMusic: return "Apple Music"
-        case .none: return "Open"
-        }
+        FeedMusicLinks.openButtonLabel(preferredService: preferredOpenService)
     }
 }
 

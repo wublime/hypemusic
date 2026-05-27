@@ -15,7 +15,8 @@ enum FeedLayout {
         tabBarContentHeight + tabBarBottomPadding + searchButtonProtrusion
     }
 
-    /// Extra bottom inset for feed action buttons above the `safeAreaInset` tab bar.
+    /// Bottom spacing for feed action buttons. Tab bar clearance comes from
+    /// `ContentView`'s `.safeAreaInset(edge: .bottom)` — do not add `bottomChromeHeight` here.
     static var actionBarChromePadding: CGFloat {
         actionBarBottomPadding
     }

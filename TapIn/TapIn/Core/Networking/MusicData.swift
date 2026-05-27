@@ -139,6 +139,10 @@ struct UpdateUserRequest: Codable {
     var primary_music_service: String?
 }
 
+struct TrackPreviewResponse: Codable {
+    let preview_url: String?
+}
+
 struct CheckUsernameResponse: Codable {
     let available: Bool
 }
@@ -213,12 +217,20 @@ struct DropRequestCreatedResponse: Codable {
     let message: String
 }
 
+enum ReviewKind: String, Codable {
+    case album
+    case song
+}
+
 struct ReviewDTO: Codable {
     let id: Int
     let user_id: String
     let username: String?
+    let review_kind: String?
     let spotify_album_id: String
+    let spotify_track_id: String?
     let album_title: String
+    let parent_album_title: String?
     let artist_name: String
     let image_url: String?
     let release_date: String
@@ -228,6 +240,10 @@ struct ReviewDTO: Codable {
     let like_count: Int
     let comment_count: Int
     let viewer_liked: Bool
+
+    var resolvedKind: ReviewKind {
+        ReviewKind(rawValue: review_kind ?? "") ?? .album
+    }
 }
 
 struct ReviewLikeResponse: Codable {
@@ -258,13 +274,54 @@ struct ReviewCommentUpdateBody: Codable {
 }
 
 struct ReviewCreateBody: Codable {
+    let review_kind: String
     let spotify_album_id: String
+    let spotify_track_id: String?
     let album_title: String
+    let parent_album_title: String?
     let artist_name: String
     let image_url: String?
     let release_date: String
     let score: Double
     let body: String
+
+    static func album(
+        album: Album,
+        score: Double,
+        body: String
+    ) -> ReviewCreateBody {
+        ReviewCreateBody(
+            review_kind: ReviewKind.album.rawValue,
+            spotify_album_id: album.spotify_id,
+            spotify_track_id: nil,
+            album_title: album.name,
+            parent_album_title: nil,
+            artist_name: album.artist,
+            image_url: album.image_url,
+            release_date: album.release_date,
+            score: score,
+            body: body
+        )
+    }
+
+    static func song(
+        song: Song,
+        score: Double,
+        body: String
+    ) -> ReviewCreateBody {
+        ReviewCreateBody(
+            review_kind: ReviewKind.song.rawValue,
+            spotify_album_id: "",
+            spotify_track_id: song.spotify_id,
+            album_title: song.name,
+            parent_album_title: song.album.isEmpty ? nil : song.album,
+            artist_name: song.artist,
+            image_url: song.image_url,
+            release_date: song.release_date,
+            score: score,
+            body: body
+        )
+    }
 }
 
 /// Matches `/api/search/albums` JSON. Keyed off `spotify_id` so SwiftUI
@@ -369,7 +426,15 @@ struct Song: Codable, Identifiable, Equatable, Hashable {
         let seconds = totalSeconds % 60
         return String(format: "%d:%02d", minutes, seconds)
     }
+
+    var releaseYear: String {
+        String(release_date.prefix(4))
+    }
 }
+
+/// Spotify catalog track from search/API. Use this name in files that `import MusicKit`
+/// so `Song` is not confused with `MusicKit.Song`.
+typealias SpotifyTrack = Song
 
 // MARK: - Errors
 
@@ -477,6 +542,17 @@ struct API {
         )
     }
 
+    /// `GET /api/tracks/{spotify_id}` — Spotify track metadata.
+    func fetchTrackDetail(spotifyId: String) async throws -> Song {
+        let encoded = spotifyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spotifyId
+        return try await request(
+            method: "GET",
+            path: "/api/tracks/\(encoded)",
+            token: nil,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
     /// Hits `/api/search/artists?query=…`.
     func searchArtists(query: String) async throws -> [Artist] {
         try await searchEntity(path: "/api/search/artists", query: query)
@@ -485,6 +561,26 @@ struct API {
     /// Hits `/api/search/songs?query=…`.
     func searchSongs(query: String) async throws -> [Song] {
         try await searchEntity(path: "/api/search/songs", query: query)
+    }
+
+    /// `GET /api/catalog/track-preview` — Spotify 30s preview URL for a catalog track id.
+    func fetchTrackPreview(musicSource: String, trackId: String) async throws -> String? {
+        var components = URLComponents(
+            url: APIConfig.baseURL.appendingPathComponent("/api/catalog/track-preview"),
+            resolvingAgainstBaseURL: false
+        )!
+        components.queryItems = [
+            URLQueryItem(name: "music_source", value: musicSource),
+            URLQueryItem(name: "track_id", value: trackId),
+        ]
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+        let response: TrackPreviewResponse = try await send(req)
+        guard let url = response.preview_url?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !url.isEmpty else {
+            return nil
+        }
+        return url
     }
 
     func searchUsers(token: String, query: String) async throws -> [UserSearchResult] {

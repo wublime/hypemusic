@@ -91,6 +91,7 @@ from schemas import (
     ReviewLikeOut,
     ReviewOut,
     SongOut,
+    TrackPreviewOut,
     normalize_review_score,
     SpotifyExchangeIn,
     SpotifyExchangeOut,
@@ -1168,12 +1169,16 @@ def _review_to_out(
     comment_count: int = 0,
     viewer_liked: bool = False,
 ) -> ReviewOut:
+    kind = review.review_kind if review.review_kind in ("album", "song") else "album"
     return ReviewOut(
         id=review.id,
         user_id=review.user_id,
         username=username,
-        spotify_album_id=review.spotify_album_id,
+        review_kind=kind,
+        spotify_album_id=review.spotify_album_id or "",
+        spotify_track_id=review.spotify_track_id,
         album_title=review.album_title,
+        parent_album_title=review.parent_album_title,
         artist_name=review.artist_name,
         image_url=review.image_url,
         release_date=review.release_date or "",
@@ -1234,16 +1239,35 @@ def create_review(
         raise HTTPException(status_code=422, detail="body cannot be empty")
 
     image_url = (body.image_url or "").strip() or None
-    row = Review(
-        user_id=current_user.id,
-        spotify_album_id=body.spotify_album_id.strip(),
-        album_title=body.album_title.strip(),
-        artist_name=body.artist_name.strip(),
-        image_url=image_url,
-        release_date=(body.release_date or "").strip(),
-        score=score,
-        body=text,
-    )
+    parent_album = (body.parent_album_title or "").strip() or None
+    if body.review_kind == "song":
+        row = Review(
+            user_id=current_user.id,
+            review_kind="song",
+            spotify_album_id=(body.spotify_album_id or "").strip(),
+            spotify_track_id=(body.spotify_track_id or "").strip(),
+            album_title=body.album_title.strip(),
+            parent_album_title=parent_album,
+            artist_name=body.artist_name.strip(),
+            image_url=image_url,
+            release_date=(body.release_date or "").strip(),
+            score=score,
+            body=text,
+        )
+    else:
+        row = Review(
+            user_id=current_user.id,
+            review_kind="album",
+            spotify_album_id=body.spotify_album_id.strip(),
+            spotify_track_id=None,
+            album_title=body.album_title.strip(),
+            parent_album_title=None,
+            artist_name=body.artist_name.strip(),
+            image_url=image_url,
+            release_date=(body.release_date or "").strip(),
+            score=score,
+            body=text,
+        )
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -1399,6 +1423,22 @@ def get_album_detail(spotify_id: str, db: Session = Depends(get_db)):
     album = spotify_service.get_album(spotify_id)
     stats = _album_review_stats(db, album["spotify_id"])
     return AlbumDetailOut(**album, stats=stats)
+
+
+@app.get("/api/tracks/{spotify_id}", response_model=SongOut)
+def get_track_detail(spotify_id: str):
+    """Spotify track metadata for the song detail / review flow."""
+    return spotify_service.get_track(spotify_id)
+
+
+@app.get("/api/catalog/track-preview", response_model=TrackPreviewOut)
+def track_preview(music_source: str, track_id: str):
+    """Look up a 30s preview clip for a feed row (Spotify tracks only)."""
+    source = (music_source or "").strip().lower()
+    tid = (track_id or "").strip()
+    if source != "spotify" or not tid:
+        return TrackPreviewOut(preview_url=None)
+    return TrackPreviewOut(preview_url=spotify_service.get_track_preview_url(tid))
 
 
 @app.get("/api/search/albums", response_model=list[AlbumOut])

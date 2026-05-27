@@ -13,7 +13,9 @@ struct TapInFeedView: View {
     @State private var feedLiveArtwork: MusicKit.Artwork?
     @State private var scrolledEntryId: String?
     @State private var reviewAlbum: Album?
-    @State private var isResolvingAlbum = false
+    @State private var reviewSong: SpotifyTrack?
+    @State private var reviewChooserEntry: FriendNowPlaying?
+    @State private var isResolvingReview = false
     @State private var showSwipeHint = !UserDefaults.standard.bool(forKey: Self.swipeHintDismissedKey)
 
     private static let swipeHintDismissedKey = "tapin.feed.swipeHintDismissed"
@@ -78,8 +80,43 @@ struct TapInFeedView: View {
             previewPlayer.stop()
         }
         .sheet(item: $reviewAlbum) { album in
-            AlbumDetailSheet(album: album)
-                .environmentObject(auth)
+            AlbumDetailSheet(album: album, onReviewPosted: {
+                Task {
+                    await networkManager.fetchAllReviewFeeds(accessToken: auth.accessToken)
+                }
+            })
+            .environmentObject(auth)
+        }
+        .sheet(item: $reviewSong) { song in
+            SongReviewSheet(song: song, onSubmitted: {
+                Task {
+                    await networkManager.fetchAllReviewFeeds(accessToken: auth.accessToken)
+                }
+            })
+            .environmentObject(auth)
+        }
+        .confirmationDialog(
+            "What do you want to review?",
+            isPresented: Binding(
+                get: { reviewChooserEntry != nil },
+                set: { if !$0 { reviewChooserEntry = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: reviewChooserEntry
+        ) { entry in
+            Button("Review song") {
+                let target = entry
+                reviewChooserEntry = nil
+                openSongReview(for: target)
+            }
+            Button("Review album") {
+                let target = entry
+                reviewChooserEntry = nil
+                openAlbumReview(for: target)
+            }
+            Button("Cancel", role: .cancel) {
+                reviewChooserEntry = nil
+            }
         }
     }
 
@@ -202,17 +239,37 @@ struct TapInFeedView: View {
         }
     }
 
-    private func openReview(for entry: FriendNowPlaying) {
-        guard !isResolvingAlbum else { return }
-        isResolvingAlbum = true
+    private func presentReviewChooser(for entry: FriendNowPlaying) {
+        guard !isResolvingReview else { return }
+        reviewChooserEntry = entry
+    }
+
+    private func openAlbumReview(for entry: FriendNowPlaying) {
+        guard !isResolvingReview else { return }
+        isResolvingReview = true
         Task {
-            defer { isResolvingAlbum = false }
+            defer { isResolvingReview = false }
             do {
                 if let album = try await FeedAlbumResolver.resolveAlbum(for: entry) {
                     reviewAlbum = album
                 }
             } catch {
                 print("[TapInFeedView] album resolve failed: \(error)")
+            }
+        }
+    }
+
+    private func openSongReview(for entry: FriendNowPlaying) {
+        guard !isResolvingReview else { return }
+        isResolvingReview = true
+        Task {
+            defer { isResolvingReview = false }
+            do {
+                if let song = try await FeedSongResolver.resolveSong(for: entry) {
+                    reviewSong = song
+                }
+            } catch {
+                print("[TapInFeedView] song resolve failed: \(error)")
             }
         }
     }
@@ -266,13 +323,26 @@ struct TapInFeedView: View {
             contentHeight: pageHeight,
             liveArtwork: liveArtwork(for: entry),
             musicService: musicService(for: entry),
+            preferredOpenService: auth.currentUser?.effectiveFeedService,
             isPreviewPlaying: previewPlayer.playingEntryId == entry.id,
+            isPreviewLoading: previewPlayer.loadingEntryId == entry.id,
             isSavedForLater: listenLater.contains(entry: entry),
-            isResolvingAlbum: isResolvingAlbum,
-            onPreview: { previewPlayer.togglePreview(for: entry) },
-            onOpenInMusic: { FeedMusicLinks.openInMusicApp(entry: entry) },
+            isResolvingAlbum: isResolvingReview,
+            onPreview: {
+                Task {
+                    await previewPlayer.togglePreview(for: entry)
+                }
+            },
+            onOpenInMusic: {
+                Task {
+                    await FeedMusicLinks.openInMusicApp(
+                        entry: entry,
+                        preferredService: auth.currentUser?.effectiveFeedService
+                    )
+                }
+            },
             onListenLater: { _ = listenLater.toggle(entry: entry) },
-            onReviewAlbum: { openReview(for: entry) }
+            onReviewAlbum: { presentReviewChooser(for: entry) }
         )
     }
 }

@@ -2,7 +2,9 @@ import SwiftUI
 
 struct ReviewPost: Identifiable {
     let id: String
+    let reviewKind: ReviewKind
     let albumTitle: String
+    let parentAlbumTitle: String?
     let artist: String
     let imageURL: String?
     let body: String
@@ -11,12 +13,16 @@ struct ReviewPost: Identifiable {
     var likes: Int
     var comments: Int
     var viewerLiked: Bool
+
+    var isSongReview: Bool { reviewKind == .song }
 }
 
 extension ReviewPost {
     init(dto: ReviewDTO) {
         id = String(dto.id)
+        reviewKind = dto.resolvedKind
         albumTitle = dto.album_title
+        parentAlbumTitle = dto.parent_album_title
         artist = dto.artist_name
         imageURL = dto.image_url
         body = dto.body
@@ -74,6 +80,19 @@ struct ReviewCard: View {
         isPerfectScore ? Color(hexString: "#1A1408").opacity(0.48) : palette.secondaryText(for: colorScheme)
     }
 
+    private var reviewKindPill: some View {
+        Text(post.isSongReview ? "Song" : "Album")
+            .font(.system(size: 9, weight: .black))
+            .tracking(0.6)
+            .foregroundColor(post.isSongReview ? palette.accent : inkMuted)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                (post.isSongReview ? palette.accent : inkMuted).opacity(isPerfectScore ? 0.2 : 0.12)
+            )
+            .clipShape(Capsule())
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if isPerfectScore {
@@ -82,7 +101,8 @@ struct ReviewCard: View {
 
             HStack(alignment: .top, spacing: 12) {
                 coverThumb
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
+                    reviewKindPill
                     Text(post.albumTitle)
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(inkPrimary)
@@ -91,6 +111,14 @@ struct ReviewCard: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(inkSecondary)
                         .lineLimit(1)
+                    if post.isSongReview,
+                       let album = post.parentAlbumTitle,
+                       !album.isEmpty {
+                        Text("from \(album)")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(inkMuted)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 0)
                 ScoreBadge(score: post.score, style: isPerfectScore ? .onAccentSurface : .standard)
@@ -329,9 +357,10 @@ struct ReviewCard_Previews: PreviewProvider {
 }
 
 let mockReviewPosts: [ReviewPost] = [
-    .init(id: "1", albumTitle: "DAMN.", artist: "Kendrick Lamar", imageURL: nil, body: "Wow. This album hits different every single time. Pure storytelling from start to finish.", score: 9.0, username: "@wubezaa", likes: 12, comments: 30, viewerLiked: false),
-    .init(id: "2", albumTitle: "2014 Forest Hills Drive", artist: "J. Cole", imageURL: nil, body: "I love this one — one of the most authentic rap albums of the decade — no features, no filler.", score: 9.8, username: "@ztamri", likes: 27, comments: 19, viewerLiked: true),
-    .init(id: "3", albumTitle: "To Pimp a Butterfly", artist: "Kendrick Lamar", imageURL: nil, body: "A masterpiece. Jazz, funk, and poetry woven into something that still feels urgent a decade later.", score: 10.0, username: "@vinylmaya", likes: 104, comments: 41, viewerLiked: false),
-    .init(id: "4", albumTitle: "Blonde", artist: "Frank Ocean", imageURL: nil, body: "Sparse and intimate — every listen reveals another layer. The sequencing is unreal.", score: 9.4, username: "@nightdrive", likes: 44, comments: 12, viewerLiked: false),
-    .init(id: "5", albumTitle: "IGOR", artist: "Tyler, The Creator", imageURL: nil, body: "Heartbreak as synth-pop. Weird, gorgeous, and somehow his most accessible record.", score: 8.7, username: "@groovebox", likes: 18, comments: 7, viewerLiked: false)
+    .init(id: "1", reviewKind: .album, albumTitle: "DAMN.", parentAlbumTitle: nil, artist: "Kendrick Lamar", imageURL: nil, body: "Wow. This album hits different every single time. Pure storytelling from start to finish.", score: 9.0, username: "@wubezaa", likes: 12, comments: 30, viewerLiked: false),
+    .init(id: "2", reviewKind: .song, albumTitle: "HUMBLE.", parentAlbumTitle: "DAMN.", artist: "Kendrick Lamar", imageURL: nil, body: "The beat switch still gives me chills.", score: 9.5, username: "@ztamri", likes: 27, comments: 19, viewerLiked: true),
+    .init(id: "3", reviewKind: .album, albumTitle: "2014 Forest Hills Drive", parentAlbumTitle: nil, artist: "J. Cole", imageURL: nil, body: "I love this one — one of the most authentic rap albums of the decade — no features, no filler.", score: 9.8, username: "@ztamri", likes: 27, comments: 19, viewerLiked: true),
+    .init(id: "4", reviewKind: .album, albumTitle: "To Pimp a Butterfly", parentAlbumTitle: nil, artist: "Kendrick Lamar", imageURL: nil, body: "A masterpiece. Jazz, funk, and poetry woven into something that still feels urgent a decade later.", score: 10.0, username: "@vinylmaya", likes: 104, comments: 41, viewerLiked: false),
+    .init(id: "5", reviewKind: .album, albumTitle: "Blonde", parentAlbumTitle: nil, artist: "Frank Ocean", imageURL: nil, body: "Sparse and intimate — every listen reveals another layer. The sequencing is unreal.", score: 9.4, username: "@nightdrive", likes: 44, comments: 12, viewerLiked: false),
+    .init(id: "6", reviewKind: .album, albumTitle: "IGOR", parentAlbumTitle: nil, artist: "Tyler, The Creator", imageURL: nil, body: "Heartbreak as synth-pop. Weird, gorgeous, and somehow his most accessible record.", score: 8.7, username: "@groovebox", likes: 18, comments: 7, viewerLiked: false)
 ]

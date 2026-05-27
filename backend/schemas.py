@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from models import User
 
@@ -210,22 +210,47 @@ class SongOut(BaseModel):
     duration_ms: int = 0
 
 
+class TrackPreviewOut(BaseModel):
+    preview_url: Optional[str] = None
+
+
+ReviewKind = Literal["album", "song"]
+
+
 class ReviewCreateIn(BaseModel):
-    spotify_album_id: str = Field(min_length=1, max_length=128)
+    review_kind: ReviewKind = "album"
+    spotify_album_id: str = Field(default="", max_length=128)
+    spotify_track_id: Optional[str] = Field(default=None, max_length=128)
     album_title: str = Field(min_length=1, max_length=512)
+    parent_album_title: Optional[str] = Field(default=None, max_length=512)
     artist_name: str = Field(min_length=1, max_length=512)
     image_url: Optional[str] = Field(default=None, max_length=4096)
     release_date: str = Field(default="", max_length=32)
     score: float = Field(ge=0, le=10)
     body: str = Field(min_length=1, max_length=20_000)
 
+    @model_validator(mode="after")
+    def validate_catalog_ids(self) -> "ReviewCreateIn":
+        if self.review_kind == "album":
+            if not self.spotify_album_id.strip():
+                raise ValueError("spotify_album_id is required for album reviews")
+        elif self.review_kind == "song":
+            if not (self.spotify_track_id or "").strip():
+                raise ValueError("spotify_track_id is required for song reviews")
+        else:
+            raise ValueError("review_kind must be album or song")
+        return self
+
 
 class ReviewOut(BaseModel):
     id: int
     user_id: UUID
     username: Optional[str] = None
+    review_kind: ReviewKind = "album"
     spotify_album_id: str
+    spotify_track_id: Optional[str] = None
     album_title: str
+    parent_album_title: Optional[str] = None
     artist_name: str
     image_url: Optional[str] = None
     release_date: str

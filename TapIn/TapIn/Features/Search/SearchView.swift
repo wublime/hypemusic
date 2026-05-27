@@ -154,6 +154,7 @@ struct SearchView: View {
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.dismiss) private var dismiss
     @State private var selectedAlbum: Album?
+    @State private var selectedSong: Song?
     var onReviewPosted: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
@@ -187,6 +188,10 @@ struct SearchView: View {
             .onAppear { queryFocused = true }
             .sheet(item: $selectedAlbum) { album in
                 AlbumDetailSheet(album: album, onReviewPosted: onReviewPosted)
+                    .environmentObject(auth)
+            }
+            .sheet(item: $selectedSong) { song in
+                SongReviewSheet(song: song, onSubmitted: onReviewPosted)
                     .environmentObject(auth)
             }
         }
@@ -325,7 +330,12 @@ struct SearchView: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(viewModel.songs) { song in
-                    SongRow(song: song)
+                    Button {
+                        selectedSong = song
+                    } label: {
+                        SongRow(song: song)
+                    }
+                    .buttonStyle(.plain)
                     Divider().background(palette.listDivider(for: colorScheme))
                 }
             }
