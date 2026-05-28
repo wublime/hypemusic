@@ -10,6 +10,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from datetime import datetime, timezone
 from typing import Any
 
@@ -21,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from apple_music import mint_developer_token
-from apple_music_user import sync_apple_listening_history
+from apple_music_user import shareable_artwork_url, sync_apple_listening_history
 from auth import (
     create_app_jwt,
     get_current_user,
@@ -38,6 +39,7 @@ from models import (  # noqa: F401
     ReviewComment,
     ReviewLike,
     User,
+    UserArtistPreference,
 )
 from review_engagement import (
     create_review_comment,
@@ -73,7 +75,11 @@ from schemas import (
     AppleMusicConnectOut,
     AppleMusicDeveloperTokenOut,
     DevAuthIn,
+    ArtistAlbumOut,
+    ArtistDetailOut,
     ArtistOut,
+    ArtistPreferenceIn,
+    FavoriteArtistOut,
     CheckUsernameOut,
     DropRequestAdminOut,
     DropRequestCreateIn,
@@ -197,6 +203,10 @@ def _connect_prompt_feed_row(user: User, *, viewer_id: uuid.UUID | None = None) 
     ]
 
 
+def _apple_feed_artwork(stored_url: str | None, source_track_id: str | None) -> str:
+    return shareable_artwork_url(stored_url, catalog_song_id=source_track_id)
+
+
 def _apple_history_feed_row(
     user: User,
     *,
@@ -209,7 +219,9 @@ def _apple_history_feed_row(
         user,
         song_title=user.apple_history_song_title or "Unknown track",
         artist_name=user.apple_history_artist_name or "Unknown artist",
-        artwork_url=user.apple_history_artwork_url or "",
+        artwork_url=_apple_feed_artwork(
+            user.apple_history_artwork_url, user.apple_history_source_track_id
+        ),
         is_playing=False,
         progress_ms=0,
         duration_ms=duration if duration and duration > 0 else None,
@@ -241,7 +253,9 @@ def _apple_snapshot_history_row(
         user,
         song_title=user.listening_song_title or "Unknown track",
         artist_name=user.listening_artist_name or "Unknown artist",
-        artwork_url=user.listening_artwork_url or "",
+        artwork_url=_apple_feed_artwork(
+            user.listening_artwork_url, user.listening_source_track_id
+        ),
         is_playing=False,
         progress_ms=0,
         duration_ms=duration if duration and duration > 0 else None,
@@ -279,7 +293,9 @@ def _apple_music_feed_rows(
                 user,
                 song_title=user.listening_song_title,
                 artist_name=user.listening_artist_name or "Unknown artist",
-                artwork_url=user.listening_artwork_url or "",
+                artwork_url=_apple_feed_artwork(
+                    user.listening_artwork_url, user.listening_source_track_id
+                ),
                 is_playing=bool(user.listening_is_playing),
                 progress_ms=user.listening_progress_ms,
                 duration_ms=user.listening_duration_ms,
@@ -1135,7 +1151,10 @@ def update_listening_snapshot(
         snap = int(time.time() * 1000)
     current_user.listening_song_title = body.song_title.strip() or "Unknown track"
     current_user.listening_artist_name = body.artist_name.strip() or "Unknown artist"
-    current_user.listening_artwork_url = body.artwork_url
+    current_user.listening_artwork_url = shareable_artwork_url(
+        body.artwork_url,
+        catalog_song_id=_optional_catalog_str(body.source_track_id),
+    )
     current_user.listening_is_playing = body.is_playing
     current_user.listening_progress_ms = body.progress_ms
     current_user.listening_duration_ms = body.duration_ms
@@ -1161,24 +1180,76 @@ def touch_presence(
     return {"ok": True}
 
 
+def _resolve_song_spotify_album_id(
+    spotify_album_id: str | None,
+    spotify_track_id: str | None,
+) -> str:
+    album_id = (spotify_album_id or "").strip()
+    if album_id:
+        return album_id
+    track_id = (spotify_track_id or "").strip()
+    if not track_id:
+        return ""
+    try:
+        track = spotify_service.get_track(track_id)
+    except HTTPException:
+        return ""
+    return str(track.get("spotify_album_id") or "").strip()
+
+
+@lru_cache(maxsize=256)
+def _cached_album_track_count(album_id: str) -> int:
+    return spotify_service.get_album_track_count(album_id)
+
+
+def _parent_album_title_for_song_review(
+    *,
+    parent_title: str | None,
+    spotify_album_id: str | None,
+    spotify_track_id: str | None,
+) -> str | None:
+    """Omit parent album on singles (albums with only one track)."""
+    parent = (parent_title or "").strip() or None
+    if not parent:
+        return None
+    album_id = _resolve_song_spotify_album_id(spotify_album_id, spotify_track_id)
+    if not album_id:
+        return parent
+    try:
+        if _cached_album_track_count(album_id) <= 1:
+            return None
+    except HTTPException:
+        return parent
+    return parent
+
+
 def _review_to_out(
     review: Review,
     username: str | None,
+    avatar_url: str | None = None,
     *,
     like_count: int = 0,
     comment_count: int = 0,
     viewer_liked: bool = False,
 ) -> ReviewOut:
     kind = review.review_kind if review.review_kind in ("album", "song") else "album"
+    parent_album = review.parent_album_title
+    if kind == "song":
+        parent_album = _parent_album_title_for_song_review(
+            parent_title=parent_album,
+            spotify_album_id=review.spotify_album_id,
+            spotify_track_id=review.spotify_track_id,
+        )
     return ReviewOut(
         id=review.id,
         user_id=review.user_id,
         username=username,
+        avatar_url=avatar_url,
         review_kind=kind,
         spotify_album_id=review.spotify_album_id or "",
         spotify_track_id=review.spotify_track_id,
         album_title=review.album_title,
-        parent_album_title=review.parent_album_title,
+        parent_album_title=parent_album,
         artist_name=review.artist_name,
         image_url=review.image_url,
         release_date=review.release_date or "",
@@ -1196,6 +1267,7 @@ def _reviews_from_rows(enriched: list[dict]) -> list[ReviewOut]:
         _review_to_out(
             item["review"],
             item["username"],
+            item.get("avatar_url"),
             like_count=item["like_count"],
             comment_count=item["comment_count"],
             viewer_liked=item["viewer_liked"],
@@ -1239,13 +1311,19 @@ def create_review(
         raise HTTPException(status_code=422, detail="body cannot be empty")
 
     image_url = (body.image_url or "").strip() or None
-    parent_album = (body.parent_album_title or "").strip() or None
     if body.review_kind == "song":
+        track_id = (body.spotify_track_id or "").strip()
+        album_id = _resolve_song_spotify_album_id(body.spotify_album_id, track_id)
+        parent_album = _parent_album_title_for_song_review(
+            parent_title=body.parent_album_title,
+            spotify_album_id=album_id,
+            spotify_track_id=track_id,
+        )
         row = Review(
             user_id=current_user.id,
             review_kind="song",
-            spotify_album_id=(body.spotify_album_id or "").strip(),
-            spotify_track_id=(body.spotify_track_id or "").strip(),
+            spotify_album_id=album_id,
+            spotify_track_id=track_id,
             album_title=body.album_title.strip(),
             parent_album_title=parent_album,
             artist_name=body.artist_name.strip(),
@@ -1273,7 +1351,7 @@ def create_review(
     db.refresh(row)
     enriched = enrich_reviews(
         db,
-        [(row, current_user.username)],
+        [(row, current_user.username, current_user.avatar_url)],
         viewer_id=current_user.id,
     )
     return _reviews_from_rows(enriched)[0]
@@ -1288,7 +1366,7 @@ def list_reviews(
     """Discovery feed: reviews from all users."""
     cap = max(1, min(limit, 100))
     stmt = (
-        select(Review, User.username)
+        select(Review, User.username, User.avatar_url)
         .join(User, User.id == Review.user_id)
         .order_by(Review.created_at.desc())
         .limit(cap)
@@ -1311,7 +1389,7 @@ def list_friends_reviews(
     if not friend_ids:
         return []
     stmt = (
-        select(Review, User.username)
+        select(Review, User.username, User.avatar_url)
         .join(User, User.id == Review.user_id)
         .where(Review.user_id.in_(friend_ids))
         .order_by(Review.created_at.desc())
@@ -1330,7 +1408,7 @@ def list_my_reviews(
 ):
     cap = max(1, min(limit, 100))
     rows = db.execute(
-        select(Review, User.username)
+        select(Review, User.username, User.avatar_url)
         .join(User, User.id == Review.user_id)
         .where(Review.user_id == current_user.id)
         .order_by(Review.created_at.desc())
@@ -1417,6 +1495,105 @@ def _album_review_stats(db: Session, spotify_album_id: str) -> AlbumStatsOut:
     return AlbumStatsOut(average_score=average, review_count=count)
 
 
+def _batch_album_review_stats(
+    db: Session, spotify_album_ids: list[str]
+) -> dict[str, AlbumStatsOut]:
+    if not spotify_album_ids:
+        return {}
+    rows = db.execute(
+        select(
+            Review.spotify_album_id,
+            func.avg(Review.score),
+            func.count(),
+        )
+        .where(Review.spotify_album_id.in_(spotify_album_ids))
+        .group_by(Review.spotify_album_id)
+    ).all()
+    out: dict[str, AlbumStatsOut] = {}
+    for album_id, avg_score, review_count in rows:
+        count = int(review_count or 0)
+        average: float | None = None
+        if count > 0 and avg_score is not None:
+            average = round(float(avg_score), 1)
+        out[str(album_id)] = AlbumStatsOut(average_score=average, review_count=count)
+    for aid in spotify_album_ids:
+        out.setdefault(aid, AlbumStatsOut(average_score=None, review_count=0))
+    return out
+
+
+def _artist_preference_flags(
+    db: Session, user_id: uuid.UUID | None, spotify_artist_id: str
+) -> tuple[bool, bool]:
+    if user_id is None:
+        return False, False
+    row = db.get(
+        UserArtistPreference, (user_id, spotify_artist_id)
+    )
+    if not row:
+        return False, False
+    return bool(row.notify_on_release), bool(row.is_favorite)
+
+
+def _upsert_artist_preference(
+    db: Session,
+    user: User,
+    spotify_artist_id: str,
+    *,
+    name: str,
+    image_url: str | None,
+    notify_on_release: bool | None = None,
+    is_favorite: bool | None = None,
+) -> UserArtistPreference:
+    row = db.get(UserArtistPreference, (user.id, spotify_artist_id))
+    if row is None:
+        row = UserArtistPreference(
+            user_id=user.id,
+            spotify_artist_id=spotify_artist_id,
+            artist_name=name.strip() or "Unknown",
+            image_url=image_url,
+            notify_on_release=bool(notify_on_release),
+            is_favorite=bool(is_favorite),
+        )
+        db.add(row)
+    else:
+        if name.strip():
+            row.artist_name = name.strip()
+        if image_url is not None:
+            row.image_url = image_url
+        if notify_on_release is not None:
+            row.notify_on_release = notify_on_release
+        if is_favorite is not None:
+            row.is_favorite = is_favorite
+    if not row.notify_on_release and not row.is_favorite:
+        db.delete(row)
+        db.commit()
+        return row
+    db.commit()
+    if row in db:
+        db.refresh(row)
+    return row
+
+
+def _clear_artist_preference_flag(
+    db: Session,
+    user: User,
+    spotify_artist_id: str,
+    *,
+    notify_on_release: bool | None = None,
+    is_favorite: bool | None = None,
+) -> None:
+    row = db.get(UserArtistPreference, (user.id, spotify_artist_id))
+    if row is None:
+        return
+    if notify_on_release is not None:
+        row.notify_on_release = notify_on_release
+    if is_favorite is not None:
+        row.is_favorite = is_favorite
+    if not row.notify_on_release and not row.is_favorite:
+        db.delete(row)
+    db.commit()
+
+
 @app.get("/api/albums/{spotify_id}", response_model=AlbumDetailOut)
 def get_album_detail(spotify_id: str, db: Session = Depends(get_db)):
     """Spotify album + tracklist and TapIn review stats for the detail sheet."""
@@ -1456,6 +1633,140 @@ def search_albums(query: str):
 def search_artists(query: str):
     """Proxy Spotify's /v1/search?type=artist."""
     return spotify_service.search_artists(query)
+
+
+@app.get("/api/artists/{spotify_id}", response_model=ArtistDetailOut)
+def get_artist_detail(
+    spotify_id: str,
+    db: Session = Depends(get_db),
+    viewer: User | None = Depends(get_optional_current_user),
+):
+    """Spotify artist metadata, popular albums with TapIn scores."""
+    artist = spotify_service.get_artist(spotify_id)
+    albums_raw = spotify_service.get_artist_popular_albums(spotify_id)
+    album_ids = [a["spotify_id"] for a in albums_raw if a.get("spotify_id")]
+    stats_map = _batch_album_review_stats(db, album_ids)
+    popular_albums = [
+        ArtistAlbumOut(**album, stats=stats_map.get(album["spotify_id"], AlbumStatsOut()))
+        for album in albums_raw
+    ]
+    is_following, is_favorite = _artist_preference_flags(
+        db, viewer.id if viewer else None, artist["spotify_id"]
+    )
+    return ArtistDetailOut(
+        **artist,
+        popular_albums=popular_albums,
+        is_following=is_following,
+        is_favorite=is_favorite,
+    )
+
+
+@app.put("/api/artists/{spotify_id}/follow", status_code=204)
+def follow_artist(
+    spotify_id: str,
+    body: ArtistPreferenceIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _upsert_artist_preference(
+        db,
+        current_user,
+        spotify_id.strip(),
+        name=body.name,
+        image_url=body.image_url,
+        notify_on_release=True,
+    )
+
+
+@app.delete("/api/artists/{spotify_id}/follow", status_code=204)
+def unfollow_artist(
+    spotify_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _clear_artist_preference_flag(
+        db,
+        current_user,
+        spotify_id.strip(),
+        notify_on_release=False,
+    )
+
+
+@app.put("/api/artists/{spotify_id}/favorite", status_code=204)
+def favorite_artist(
+    spotify_id: str,
+    body: ArtistPreferenceIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _upsert_artist_preference(
+        db,
+        current_user,
+        spotify_id.strip(),
+        name=body.name,
+        image_url=body.image_url,
+        is_favorite=True,
+    )
+
+
+@app.delete("/api/artists/{spotify_id}/favorite", status_code=204)
+def unfavorite_artist(
+    spotify_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _clear_artist_preference_flag(
+        db,
+        current_user,
+        spotify_id.strip(),
+        is_favorite=False,
+    )
+
+
+@app.get("/users/me/favorite-artists", response_model=list[FavoriteArtistOut])
+def list_favorite_artists(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = db.execute(
+        select(UserArtistPreference)
+        .where(
+            UserArtistPreference.user_id == current_user.id,
+            UserArtistPreference.is_favorite.is_(True),
+        )
+        .order_by(UserArtistPreference.artist_name.asc())
+    ).scalars().all()
+    return [
+        FavoriteArtistOut(
+            spotify_id=r.spotify_artist_id,
+            name=r.artist_name,
+            image_url=r.image_url,
+        )
+        for r in rows
+    ]
+
+
+@app.get("/users/me/followed-artists", response_model=list[FavoriteArtistOut])
+def list_followed_artists(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = db.execute(
+        select(UserArtistPreference)
+        .where(
+            UserArtistPreference.user_id == current_user.id,
+            UserArtistPreference.notify_on_release.is_(True),
+        )
+        .order_by(UserArtistPreference.artist_name.asc())
+    ).scalars().all()
+    return [
+        FavoriteArtistOut(
+            spotify_id=r.spotify_artist_id,
+            name=r.artist_name,
+            image_url=r.image_url,
+        )
+        for r in rows
+    ]
 
 
 @app.get("/api/search/songs", response_model=list[SongOut])

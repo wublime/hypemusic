@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -15,6 +16,18 @@ APPLE_RECENT_TRACKS_URL = "https://api.music.apple.com/v1/me/recent/played/track
 HISTORY_SYNC_MIN_INTERVAL_SECONDS = 15 * 60
 
 
+def _catalog_storefront() -> str:
+    return (os.environ.get("APPLE_MUSIC_STOREFRONT") or "us").strip().lower() or "us"
+
+
+def _format_artwork_template(url: str) -> str:
+    return (
+        url.replace("{w}", "600")
+        .replace("{h}", "600")
+        .replace("{f}", "jpg")
+    )
+
+
 def _artwork_url_from_attributes(attributes: dict[str, Any]) -> str:
     artwork = attributes.get("artwork")
     if not isinstance(artwork, dict):
@@ -22,12 +35,63 @@ def _artwork_url_from_attributes(attributes: dict[str, Any]) -> str:
     raw = artwork.get("url")
     if not raw:
         return ""
-    url = str(raw)
-    return (
-        url.replace("{w}", "600")
-        .replace("{h}", "600")
-        .replace("{f}", "jpg")
-    )
+    return _format_artwork_template(str(raw))
+
+
+def fetch_catalog_song_artwork_url(song_id: str) -> Optional[str]:
+    """Public HTTPS artwork for a catalog song id (no music-user token required)."""
+    sid = (song_id or "").strip()
+    if not sid:
+        return None
+    try:
+        developer = mint_developer_token()
+    except HTTPException:
+        return None
+
+    storefront = _catalog_storefront()
+    url = f"https://api.music.apple.com/v1/catalog/{storefront}/songs/{sid}"
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(url, headers={"Authorization": f"Bearer {developer}"})
+    except Exception:
+        return None
+    if resp.status_code != 200:
+        return None
+    try:
+        payload = resp.json()
+    except Exception:
+        return None
+    data = payload.get("data")
+    if not isinstance(data, list) or not data:
+        return None
+    item = data[0]
+    if not isinstance(item, dict):
+        return None
+    attributes = item.get("attributes")
+    if not isinstance(attributes, dict):
+        return None
+    resolved = _artwork_url_from_attributes(attributes)
+    return resolved or None
+
+
+def shareable_artwork_url(
+    raw: str | None,
+    *,
+    catalog_song_id: str | None = None,
+) -> str:
+    """Return an HTTPS artwork URL safe for other users' clients to load."""
+    url = (raw or "").strip()
+    lowered = url.lower()
+    if lowered.startswith("https://") or lowered.startswith("http://"):
+        if "{w}" in url or "{h}" in url:
+            return _format_artwork_template(url)
+        return url
+    sid = (catalog_song_id or "").strip()
+    if sid:
+        resolved = fetch_catalog_song_artwork_url(sid)
+        if resolved:
+            return resolved
+    return ""
 
 
 def fetch_recent_played_track(music_user_token: str) -> Optional[dict[str, Any]]:

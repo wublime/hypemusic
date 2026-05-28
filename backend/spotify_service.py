@@ -208,6 +208,22 @@ class SpotifyService:
         url = str(preview).strip()
         return url or None
 
+    def get_album_track_count(self, spotify_id: str) -> int:
+        """Return total tracks on a Spotify album (singles report 1)."""
+        spotify_id = (spotify_id or "").strip()
+        if not spotify_id:
+            return 0
+        payload = self._get_api_json(f"/albums/{spotify_id}")
+        tracks = payload.get("tracks")
+        if isinstance(tracks, dict):
+            total = tracks.get("total")
+            if isinstance(total, int) and total >= 0:
+                return total
+        items = tracks.get("items") if isinstance(tracks, dict) else None
+        if isinstance(items, list):
+            return len(items)
+        return 0
+
     def get_album(self, spotify_id: str) -> dict[str, Any]:
         """Fetch a Spotify album and its full tracklist.
 
@@ -231,6 +247,11 @@ class SpotifyService:
 
         artists = payload.get("artists") or []
         artist = ", ".join(a.get("name", "") for a in artists if isinstance(a, dict)) or "Unknown"
+        artist_spotify_id = None
+        if artists and isinstance(artists[0], dict):
+            raw_id = artists[0].get("id")
+            if raw_id:
+                artist_spotify_id = str(raw_id)
         images = payload.get("images") or []
         image_url = None
         if images and isinstance(images[0], dict):
@@ -242,10 +263,98 @@ class SpotifyService:
             "release_date": payload.get("release_date", ""),
             "spotify_id": payload.get("id", spotify_id),
             "image_url": image_url,
+            "artist_spotify_id": artist_spotify_id,
             "tracks": tracks,
         }
 
-    def _get_api_json(self, path: str) -> dict[str, Any]:
+    def get_artist(self, spotify_id: str) -> dict[str, Any]:
+        """Fetch Spotify artist metadata for the detail sheet."""
+        spotify_id = (spotify_id or "").strip()
+        if not spotify_id:
+            raise HTTPException(status_code=400, detail="Artist id is required")
+        payload = self._get_api_json(f"/artists/{spotify_id}", not_found_label="Artist")
+        images = payload.get("images") or []
+        image_url = None
+        if images and isinstance(images[0], dict):
+            image_url = images[0].get("url")
+        followers = (payload.get("followers") or {}).get("total")
+        popularity = payload.get("popularity")
+        return {
+            "name": payload.get("name", ""),
+            "spotify_id": payload.get("id", spotify_id),
+            "image_url": image_url,
+            "genres": list(payload.get("genres") or []),
+            "follower_count": int(followers) if followers is not None else None,
+            "popularity": int(popularity) if popularity is not None else None,
+        }
+
+    def get_artist_popular_albums(self, spotify_id: str, top_n: int = 8) -> list[dict[str, Any]]:
+        """Studio albums for an artist, sorted by Spotify popularity (top ``top_n``)."""
+        spotify_id = (spotify_id or "").strip()
+        if not spotify_id:
+            return []
+        top_n = max(1, min(int(top_n), 20))
+
+        albums_by_id: dict[str, dict[str, Any]] = {}
+        path = (
+            f"/artists/{spotify_id}/albums"
+            "?include_groups=album&market=US&limit=10"
+        )
+        payload = self._get_api_json(path, not_found_label="Artist")
+        items = payload.get("items") or []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            aid = (item.get("id") or "").strip()
+            if aid and aid not in albums_by_id:
+                albums_by_id[aid] = item
+        next_url = payload.get("next")
+        while next_url and len(albums_by_id) < 30:
+            page = self._get_absolute_json(next_url)
+            for item in page.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                aid = (item.get("id") or "").strip()
+                if aid and aid not in albums_by_id:
+                    albums_by_id[aid] = item
+            next_url = page.get("next")
+
+        album_ids = list(albums_by_id.keys())[:30]
+        if not album_ids:
+            return []
+
+        enriched: list[tuple[int, str, dict[str, Any]]] = []
+        try:
+            for offset in range(0, len(album_ids), 20):
+                chunk = album_ids[offset : offset + 20]
+                ids_param = ",".join(chunk)
+                batch = self._get_api_json(f"/albums?ids={ids_param}")
+                for item in batch.get("albums") or []:
+                    if not isinstance(item, dict) or not item.get("id"):
+                        continue
+                    pop = item.get("popularity")
+                    popularity = int(pop) if isinstance(pop, (int, float)) else 0
+                    release = str(item.get("release_date") or "")
+                    enriched.append((popularity, release, self._simplify_album(item)))
+        except HTTPException:
+            enriched = []
+
+        if not enriched:
+            fallback = [
+                (
+                    0,
+                    str((albums_by_id[aid].get("release_date") or "")),
+                    self._simplify_album(albums_by_id[aid]),
+                )
+                for aid in album_ids
+            ]
+            fallback.sort(key=lambda row: row[1], reverse=True)
+            return [album for _, _, album in fallback[:top_n]]
+
+        enriched.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
+        return [album for _, _, album in enriched[:top_n]]
+
+    def _get_api_json(self, path: str, *, not_found_label: str = "Album") -> dict[str, Any]:
         """GET ``/v1{path}`` with token refresh + transient retry."""
         path = path if path.startswith("/") else f"/{path}"
         last_error: str | None = None
@@ -273,7 +382,10 @@ class SpotifyService:
                 continue
 
             if resp.status_code == 404:
-                raise HTTPException(status_code=404, detail="Album not found on Spotify")
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"{not_found_label} not found on Spotify",
+                )
 
             if resp.status_code in (502, 503, 504):
                 detail = (resp.text or "").strip() or f"HTTP {resp.status_code}"
@@ -425,12 +537,14 @@ class SpotifyService:
         image_url = None
         if album_images and isinstance(album_images[0], dict):
             image_url = album_images[0].get("url")
+        album_id = album.get("id")
         return {
             "name": item.get("name", ""),
             "artist": artist,
             "album": album.get("name", ""),
             "release_date": album.get("release_date", ""),
             "spotify_id": item.get("id", ""),
+            "spotify_album_id": str(album_id).strip() if album_id else "",
             "image_url": image_url,
             "preview_url": item.get("preview_url"),
             "duration_ms": int(item.get("duration_ms") or 0),

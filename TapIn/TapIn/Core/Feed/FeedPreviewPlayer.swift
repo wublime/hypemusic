@@ -79,20 +79,25 @@ final class FeedPreviewPlayer: ObservableObject {
         guard let trackID = entry.sourceTrackID?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trackID.isEmpty,
               let source = entry.musicSource else {
-            return nil
+            return await FeedMusicLinks.resolveAppleMusicPreviewURL(for: entry)
         }
 
         switch source {
         case .spotify:
             do {
-                return try await API.shared.fetchTrackPreview(musicSource: source.rawValue, trackId: trackID)
+                if let url = try await API.shared.fetchTrackPreview(musicSource: source.rawValue, trackId: trackID) {
+                    return url
+                }
             } catch {
                 print("[FeedPreviewPlayer] Spotify preview lookup failed: \(error)")
-                return nil
             }
         case .appleMusic:
-            return await Self.appleMusicPreviewURL(catalogID: trackID)
+            if let url = await Self.appleMusicPreviewURL(catalogID: trackID) {
+                return url
+            }
         }
+
+        return await FeedMusicLinks.resolveAppleMusicPreviewURL(for: entry)
     }
 
     private static func appleMusicPreviewURL(catalogID: String) async -> String? {

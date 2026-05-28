@@ -21,14 +21,14 @@ def _strip_body(text: str) -> str:
 
 def enrich_reviews(
     db: Session,
-    rows: list[tuple[Review, str | None]],
+    rows: list[tuple[Review, str | None, str | None]],
     *,
     viewer_id: uuid.UUID | None,
 ) -> list[dict]:
     """Attach like/comment counts and viewer_liked to review rows."""
     if not rows:
         return []
-    review_ids = [review.id for review, _ in rows]
+    review_ids = [review.id for review, _, _ in rows]
     like_counts = dict(
         db.execute(
             select(ReviewLike.review_id, func.count())
@@ -54,11 +54,12 @@ def enrich_reviews(
             ).all()
         )
     out: list[dict] = []
-    for review, username in rows:
+    for review, username, avatar_url in rows:
         out.append(
             {
                 "review": review,
                 "username": username,
+                "avatar_url": avatar_url,
                 "like_count": int(like_counts.get(review.id, 0)),
                 "comment_count": int(comment_counts.get(review.id, 0)),
                 "viewer_liked": review.id in viewer_liked_ids,

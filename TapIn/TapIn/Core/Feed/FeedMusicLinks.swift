@@ -158,21 +158,27 @@ enum FeedMusicLinks {
         }
     }
 
+    /// Resolves a 30s preview clip via Apple Music catalog search (ISRC, then title/artist).
+    /// Used when the friend's provider has no preview URL (common on Spotify).
+    static func resolveAppleMusicPreviewURL(for entry: FriendNowPlaying) async -> String? {
+        guard let song = await searchAppleMusicSong(for: entry) else { return nil }
+        return song.previewAssets?.first?.url?.absoluteString
+    }
+
     static func canPreview(entry: FriendNowPlaying) -> Bool {
         if let url = entry.previewURL,
            !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            URL(string: url) != nil {
             return true
         }
-        guard let trackID = entry.sourceTrackID?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trackID.isEmpty,
-              let source = entry.musicSource else {
-            return false
-        }
-        switch source {
-        case .spotify, .appleMusic:
+        if let trackID = entry.sourceTrackID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trackID.isEmpty,
+           entry.musicSource != nil {
             return true
         }
+        let title = entry.songTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = entry.artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !title.isEmpty && !artist.isEmpty
     }
 }
 

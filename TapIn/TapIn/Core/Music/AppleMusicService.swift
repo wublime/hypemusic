@@ -111,7 +111,7 @@ final class AppleMusicPlaybackPublisher {
     private func publishOnce(auth: AuthManager) async {
         guard auth.currentUser?.effectiveFeedService == .appleMusic,
               let token = auth.accessToken,
-              let payload = buildSnapshot() else { return }
+              let payload = await buildSnapshot() else { return }
         do {
             try await API.shared.postListeningSnapshot(token: token, body: payload)
         } catch {
@@ -119,7 +119,7 @@ final class AppleMusicPlaybackPublisher {
         }
     }
 
-    private func buildSnapshot() -> ListeningSnapshotPayload? {
+    private func buildSnapshot() async -> ListeningSnapshotPayload? {
         let player = SystemMusicPlayer.shared
         let isPlaying = player.state.playbackStatus == .playing
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -159,7 +159,7 @@ final class AppleMusicPlaybackPublisher {
         switch entry.item {
         case .song(let song):
             let durationMs = song.duration.map { Int($0 * 1000) }
-            let artworkURL = Self.resolveArtworkURL(for: song)
+            let artworkURL = await Self.resolveArtworkURL(for: song)
             let catalog = Self.catalogFields(from: song)
             return ListeningSnapshotPayload(
                 song_title: song.title,
@@ -208,12 +208,29 @@ final class AppleMusicPlaybackPublisher {
         )
     }
 
-    /// Returns HTTPS when available; otherwise a `musicKit://` URL for on-device rendering.
-    private static func resolveArtworkURL(for song: MKSong) -> String {
+    /// Returns an HTTPS URL when possible so friends on other devices can load feed artwork.
+    private static func resolveArtworkURL(for song: MKSong) async -> String {
         if let https = httpsArtworkString(from: song.artwork) {
             return https
         }
-        return song.artwork?.url(width: 600, height: 600)?.absoluteString ?? ""
+        let catalogID = song.id.rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !catalogID.isEmpty, let https = await catalogHTTPSArtwork(catalogID: catalogID) {
+            return https
+        }
+        return ""
+    }
+
+    private static func catalogHTTPSArtwork(catalogID: String) async -> String? {
+        let id = MusicItemID(catalogID)
+        var request = MusicCatalogResourceRequest<MKSong>(matching: \.id, equalTo: id)
+        request.limit = 1
+        do {
+            let response = try await request.response()
+            return httpsArtworkString(from: response.items.first?.artwork)
+        } catch {
+            print("[AppleMusicPlaybackPublisher] catalog artwork lookup failed: \(error)")
+            return nil
+        }
     }
 
     private static func httpsArtworkString(from artwork: MKArtwork?) -> String? {

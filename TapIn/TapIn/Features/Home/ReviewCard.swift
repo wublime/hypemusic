@@ -10,6 +10,10 @@ struct ReviewPost: Identifiable {
     let body: String
     let score: Double
     let username: String
+    let avatarURL: String?
+    let spotifyAlbumId: String
+    let spotifyTrackId: String?
+    let releaseDate: String
     var likes: Int
     var comments: Int
     var viewerLiked: Bool
@@ -27,6 +31,10 @@ extension ReviewPost {
         imageURL = dto.image_url
         body = dto.body
         score = dto.score
+        avatarURL = dto.avatar_url
+        spotifyAlbumId = dto.spotify_album_id
+        spotifyTrackId = dto.spotify_track_id
+        releaseDate = dto.release_date
         if let name = dto.username, !name.isEmpty {
             username = name.hasPrefix("@") ? name : "@\(name)"
         } else {
@@ -42,6 +50,7 @@ struct ReviewCard: View {
     let post: ReviewPost
     var onLikeChanged: ((Bool, Int) -> Void)?
     var onCommentCountChanged: ((Int) -> Void)?
+    var onReviewPosted: (() -> Void)?
 
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.colorScheme) private var colorScheme
@@ -52,15 +61,20 @@ struct ReviewCard: View {
     @State private var localLikeCount: Int
     @State private var localCommentCount: Int
     @State private var engagementError: String?
+    @State private var selectedAlbum: Album?
+    @State private var selectedArtist: Artist?
+    @State private var selectedSong: Song?
 
     init(
         post: ReviewPost,
         onLikeChanged: ((Bool, Int) -> Void)? = nil,
-        onCommentCountChanged: ((Int) -> Void)? = nil
+        onCommentCountChanged: ((Int) -> Void)? = nil,
+        onReviewPosted: (() -> Void)? = nil
     ) {
         self.post = post
         self.onLikeChanged = onLikeChanged
         self.onCommentCountChanged = onCommentCountChanged
+        self.onReviewPosted = onReviewPosted
         _localLiked = State(initialValue: post.viewerLiked)
         _localLikeCount = State(initialValue: post.likes)
         _localCommentCount = State(initialValue: post.comments)
@@ -80,17 +94,81 @@ struct ReviewCard: View {
         isPerfectScore ? Color(hexString: "#1A1408").opacity(0.48) : palette.secondaryText(for: colorScheme)
     }
 
+    private var subtitleFont: Font { .system(size: 13, weight: .medium) }
+
+    @ViewBuilder
+    private var subtitleLine: some View {
+        if post.isSongReview,
+           let album = post.parentAlbumTitle,
+           !album.isEmpty {
+            HStack(spacing: 0) {
+                Button(action: openArtist) {
+                    Text("by \(post.artist)")
+                        .font(subtitleFont)
+                        .foregroundColor(inkSecondary)
+                }
+                .buttonStyle(.plain)
+                Text(" · from ")
+                    .font(subtitleFont)
+                    .foregroundColor(inkSecondary)
+                Button {
+                    selectedAlbum = albumStub(forParent: true)
+                } label: {
+                    Text(album)
+                        .font(subtitleFont)
+                        .foregroundColor(inkSecondary)
+                        .underline()
+                }
+                .buttonStyle(.plain)
+            }
+            .lineLimit(2)
+        } else {
+            Button(action: openArtist) {
+                Text("by \(post.artist)")
+                    .font(subtitleFont)
+                    .foregroundColor(inkSecondary)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     private var reviewKindPill: some View {
         Text(post.isSongReview ? "Song" : "Album")
             .font(.system(size: 9, weight: .black))
             .tracking(0.6)
-            .foregroundColor(post.isSongReview ? palette.accent : inkMuted)
+            .foregroundColor(reviewKindPillForeground)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(
-                (post.isSongReview ? palette.accent : inkMuted).opacity(isPerfectScore ? 0.2 : 0.12)
-            )
+            .background(reviewKindPillBackground)
             .clipShape(Capsule())
+    }
+
+    private var reviewKindPillForeground: Color {
+        if isPerfectScore {
+            return Color(hexString: "#1A1408")
+        }
+        if post.isSongReview {
+            return palette.accent
+        }
+        return inkMuted
+    }
+
+    private var reviewKindPillBackground: Color {
+        if isPerfectScore {
+            return Color.black.opacity(0.12)
+        }
+        if post.isSongReview {
+            return palette.accent.opacity(0.12)
+        }
+        return inkMuted.opacity(0.12)
+    }
+
+    private var scoreColumn: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            ScoreBadge(score: post.score, style: isPerfectScore ? .onAccentSurface : .standard)
+            reviewKindPill
+        }
     }
 
     var body: some View {
@@ -100,28 +178,25 @@ struct ReviewCard: View {
             }
 
             HStack(alignment: .top, spacing: 12) {
-                coverThumb
+                Button(action: openPrimaryCatalog) {
+                    coverThumb
+                }
+                .buttonStyle(.plain)
+
                 VStack(alignment: .leading, spacing: 4) {
-                    reviewKindPill
-                    Text(post.albumTitle)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(inkPrimary)
-                        .lineLimit(2)
-                    Text("by \(post.artist)")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(inkSecondary)
-                        .lineLimit(1)
-                    if post.isSongReview,
-                       let album = post.parentAlbumTitle,
-                       !album.isEmpty {
-                        Text("from \(album)")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(inkMuted)
-                            .lineLimit(1)
+                    Button(action: openPrimaryCatalog) {
+                        Text(post.albumTitle)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(inkPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .buttonStyle(.plain)
+                    subtitleLine
                 }
                 Spacer(minLength: 0)
-                ScoreBadge(score: post.score, style: isPerfectScore ? .onAccentSurface : .standard)
+                scoreColumn
             }
 
             Text(post.body)
@@ -136,7 +211,12 @@ struct ReviewCard: View {
             }
 
             HStack(spacing: 10) {
-                Avatar(onAccentSurface: isPerfectScore)
+                FeedFriendAvatar(
+                    avatarURL: post.avatarURL,
+                    username: post.username,
+                    isLive: false,
+                    size: 24
+                )
                 Text(post.username)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(inkSecondary)
@@ -162,6 +242,97 @@ struct ReviewCard: View {
                 onCommentCountChanged?(count)
             }
             .environmentObject(auth)
+        }
+        .sheet(item: $selectedAlbum) { album in
+            AlbumDetailSheet(album: album, onReviewPosted: onReviewPosted)
+                .environmentObject(auth)
+        }
+        .sheet(item: $selectedArtist) { artist in
+            ArtistDetailSheet(artist: artist, onReviewPosted: onReviewPosted)
+                .environmentObject(auth)
+        }
+        .sheet(item: $selectedSong) { song in
+            SongReviewSheet(song: song, onSubmitted: onReviewPosted)
+                .environmentObject(auth)
+        }
+    }
+
+    private func albumStub(forParent: Bool = false) -> Album {
+        if post.isSongReview && forParent {
+            return Album(
+                name: post.parentAlbumTitle ?? post.albumTitle,
+                artist: post.artist,
+                release_date: post.releaseDate,
+                spotify_id: post.spotifyAlbumId,
+                image_url: post.imageURL
+            )
+        }
+        return Album(
+            name: post.albumTitle,
+            artist: post.artist,
+            release_date: post.releaseDate,
+            spotify_id: post.spotifyAlbumId,
+            image_url: post.imageURL
+        )
+    }
+
+    private func songStubFromPost() -> Song {
+        Song(
+            name: post.albumTitle,
+            artist: post.artist,
+            album: post.parentAlbumTitle ?? "",
+            release_date: post.releaseDate,
+            spotify_id: post.spotifyTrackId ?? "",
+            spotify_album_id: post.spotifyAlbumId.isEmpty ? nil : post.spotifyAlbumId,
+            image_url: post.imageURL,
+            preview_url: nil,
+            duration_ms: 0
+        )
+    }
+
+    private func openPrimaryCatalog() {
+        if post.isSongReview {
+            Task { await presentSongSheet() }
+        } else if !post.spotifyAlbumId.isEmpty {
+            selectedAlbum = albumStub()
+        }
+    }
+
+    private func openArtist() {
+        Task { await resolveAndPresentArtist() }
+    }
+
+    @MainActor
+    private func presentSongSheet() async {
+        var song = songStubFromPost()
+        if let trackId = post.spotifyTrackId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trackId.isEmpty,
+           let detail = try? await API.shared.fetchTrackDetail(spotifyId: trackId) {
+            song = detail
+        }
+        selectedSong = song
+    }
+
+    @MainActor
+    private func resolveAndPresentArtist() async {
+        let albumId = post.spotifyAlbumId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !albumId.isEmpty {
+            if let detail = try? await API.shared.fetchAlbumDetail(spotifyId: albumId),
+               let artistId = detail.artist_spotify_id?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !artistId.isEmpty {
+                selectedArtist = Artist(
+                    name: post.artist,
+                    spotify_id: artistId,
+                    image_url: nil,
+                    genres: [],
+                    follower_count: nil
+                )
+                return
+            }
+        }
+        if let results = try? await API.shared.searchArtists(query: post.artist),
+           let first = results.first {
+            selectedArtist = first
         }
     }
 
@@ -324,21 +495,6 @@ struct ScoreBadge: View {
     }
 }
 
-struct Avatar: View {
-    var onAccentSurface: Bool = false
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(onAccentSurface ? Color.black.opacity(0.14) : Color.gray.opacity(0.3))
-            Image(systemName: "person.fill")
-                .foregroundColor(onAccentSurface ? Color(hexString: "#1A1408").opacity(0.5) : .gray)
-                .font(.system(size: 12))
-        }
-        .frame(width: 24, height: 24)
-    }
-}
-
 struct ReviewCard_Previews: PreviewProvider {
     static var previews: some View {
         ScrollView {
@@ -357,10 +513,10 @@ struct ReviewCard_Previews: PreviewProvider {
 }
 
 let mockReviewPosts: [ReviewPost] = [
-    .init(id: "1", reviewKind: .album, albumTitle: "DAMN.", parentAlbumTitle: nil, artist: "Kendrick Lamar", imageURL: nil, body: "Wow. This album hits different every single time. Pure storytelling from start to finish.", score: 9.0, username: "@wubezaa", likes: 12, comments: 30, viewerLiked: false),
-    .init(id: "2", reviewKind: .song, albumTitle: "HUMBLE.", parentAlbumTitle: "DAMN.", artist: "Kendrick Lamar", imageURL: nil, body: "The beat switch still gives me chills.", score: 9.5, username: "@ztamri", likes: 27, comments: 19, viewerLiked: true),
-    .init(id: "3", reviewKind: .album, albumTitle: "2014 Forest Hills Drive", parentAlbumTitle: nil, artist: "J. Cole", imageURL: nil, body: "I love this one — one of the most authentic rap albums of the decade — no features, no filler.", score: 9.8, username: "@ztamri", likes: 27, comments: 19, viewerLiked: true),
-    .init(id: "4", reviewKind: .album, albumTitle: "To Pimp a Butterfly", parentAlbumTitle: nil, artist: "Kendrick Lamar", imageURL: nil, body: "A masterpiece. Jazz, funk, and poetry woven into something that still feels urgent a decade later.", score: 10.0, username: "@vinylmaya", likes: 104, comments: 41, viewerLiked: false),
-    .init(id: "5", reviewKind: .album, albumTitle: "Blonde", parentAlbumTitle: nil, artist: "Frank Ocean", imageURL: nil, body: "Sparse and intimate — every listen reveals another layer. The sequencing is unreal.", score: 9.4, username: "@nightdrive", likes: 44, comments: 12, viewerLiked: false),
-    .init(id: "6", reviewKind: .album, albumTitle: "IGOR", parentAlbumTitle: nil, artist: "Tyler, The Creator", imageURL: nil, body: "Heartbreak as synth-pop. Weird, gorgeous, and somehow his most accessible record.", score: 8.7, username: "@groovebox", likes: 18, comments: 7, viewerLiked: false)
+    .init(id: "1", reviewKind: .album, albumTitle: "DAMN.", parentAlbumTitle: nil, artist: "Kendrick Lamar", imageURL: nil, body: "Wow. This album hits different every single time. Pure storytelling from start to finish.", score: 9.0, username: "@wubezaa", avatarURL: nil, spotifyAlbumId: "mock-album-1", spotifyTrackId: nil, releaseDate: "2017-04-14", likes: 12, comments: 30, viewerLiked: false),
+    .init(id: "2", reviewKind: .song, albumTitle: "HUMBLE.", parentAlbumTitle: "DAMN.", artist: "Kendrick Lamar", imageURL: nil, body: "The beat switch still gives me chills.", score: 9.5, username: "@ztamri", avatarURL: nil, spotifyAlbumId: "mock-album-1", spotifyTrackId: "mock-track-1", releaseDate: "2017-04-14", likes: 27, comments: 19, viewerLiked: true),
+    .init(id: "3", reviewKind: .album, albumTitle: "2014 Forest Hills Drive", parentAlbumTitle: nil, artist: "J. Cole", imageURL: nil, body: "I love this one — one of the most authentic rap albums of the decade — no features, no filler.", score: 9.8, username: "@ztamri", avatarURL: nil, spotifyAlbumId: "mock-album-3", spotifyTrackId: nil, releaseDate: "2014-12-09", likes: 27, comments: 19, viewerLiked: true),
+    .init(id: "4", reviewKind: .album, albumTitle: "To Pimp a Butterfly", parentAlbumTitle: nil, artist: "Kendrick Lamar", imageURL: nil, body: "A masterpiece. Jazz, funk, and poetry woven into something that still feels urgent a decade later.", score: 10.0, username: "@vinylmaya", avatarURL: nil, spotifyAlbumId: "mock-album-4", spotifyTrackId: nil, releaseDate: "2015-03-15", likes: 104, comments: 41, viewerLiked: false),
+    .init(id: "5", reviewKind: .album, albumTitle: "Blonde", parentAlbumTitle: nil, artist: "Frank Ocean", imageURL: nil, body: "Sparse and intimate — every listen reveals another layer. The sequencing is unreal.", score: 9.4, username: "@nightdrive", avatarURL: nil, spotifyAlbumId: "mock-album-5", spotifyTrackId: nil, releaseDate: "2016-08-20", likes: 44, comments: 12, viewerLiked: false),
+    .init(id: "6", reviewKind: .album, albumTitle: "IGOR", parentAlbumTitle: nil, artist: "Tyler, The Creator", imageURL: nil, body: "Heartbreak as synth-pop. Weird, gorgeous, and somehow his most accessible record.", score: 8.7, username: "@groovebox", avatarURL: nil, spotifyAlbumId: "mock-album-6", spotifyTrackId: nil, releaseDate: "2019-05-17", likes: 18, comments: 7, viewerLiked: false)
 ]

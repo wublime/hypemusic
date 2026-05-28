@@ -14,6 +14,8 @@ struct ProfileView: View {
     @State private var pendingAvatarImage: UIImage?
     @State private var isUploadingAvatar = false
     @State private var avatarError: String?
+    @State private var favoriteArtists: [FavoriteArtist] = []
+    @State private var selectedFavoriteArtist: Artist?
 
     private var user: AppUser? { auth.currentUser }
 
@@ -51,6 +53,10 @@ struct ProfileView: View {
 
                 if let genres = user?.favorite_genres, !genres.isEmpty {
                     genresRow(genres)
+                }
+
+                if !favoriteArtists.isEmpty {
+                    favoriteArtistsSection
                 }
 
                 VStack(spacing: 10) {
@@ -104,6 +110,15 @@ struct ProfileView: View {
         .sheet(isPresented: $showMyStats) {
             MyStatsSheet()
                 .environmentObject(auth)
+        }
+        .sheet(item: $selectedFavoriteArtist, onDismiss: {
+            Task { await loadFavoriteArtists() }
+        }) { artist in
+            ArtistDetailSheet(artist: artist)
+                .environmentObject(auth)
+        }
+        .task(id: auth.accessToken) {
+            await loadFavoriteArtists()
         }
         .confirmationDialog("Sign out?", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { auth.signOut() }
@@ -243,6 +258,60 @@ struct ProfileView: View {
 
     private func labelFor(genre id: String) -> String {
         GenreCatalog.all.first(where: { $0.id == id })?.label ?? id.capitalized
+    }
+
+    private var favoriteArtistsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Favorite artists")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(palette.secondaryText(for: colorScheme))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(favoriteArtists) { item in
+                        Button {
+                            selectedFavoriteArtist = item.asArtist
+                        } label: {
+                            VStack(spacing: 6) {
+                                AsyncImage(url: item.image_url.flatMap { URL(string: $0) }) { phase in
+                                    switch phase {
+                                    case .success(let image):
+                                        image.resizable().aspectRatio(contentMode: .fill)
+                                    default:
+                                        Circle()
+                                            .fill(palette.avatarPlaceholder(for: colorScheme))
+                                            .overlay(
+                                                Image(systemName: "person.fill")
+                                                    .foregroundColor(.gray)
+                                            )
+                                    }
+                                }
+                                .frame(width: 64, height: 64)
+                                .clipShape(Circle())
+                                Text(item.name)
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(palette.primaryText(for: colorScheme))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                                    .frame(width: 72)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func loadFavoriteArtists() async {
+        guard let token = auth.accessToken, !token.isEmpty else {
+            favoriteArtists = []
+            return
+        }
+        do {
+            favoriteArtists = try await API.shared.fetchFavoriteArtists(token: token)
+        } catch {
+            print("[ProfileView] favorite artists failed: \(error)")
+        }
     }
 
     private func profileRow(title: String, systemImage: String) -> some View {

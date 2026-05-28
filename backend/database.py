@@ -207,6 +207,29 @@ def ensure_schema() -> None:
                 "ON review_comments (parent_id)"
             )
         )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS user_artist_preferences (
+                    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    spotify_artist_id VARCHAR(128) NOT NULL,
+                    artist_name VARCHAR(512) NOT NULL,
+                    image_url TEXT,
+                    notify_on_release BOOLEAN NOT NULL DEFAULT FALSE,
+                    is_favorite BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (user_id, spotify_artist_id)
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_user_artist_prefs_artist_id "
+                "ON user_artist_preferences (spotify_artist_id)"
+            )
+        )
 
 
 def get_db():

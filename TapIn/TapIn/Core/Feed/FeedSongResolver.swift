@@ -15,6 +15,7 @@ enum FeedSongResolver {
                 album: entry.albumTitle ?? "",
                 release_date: "",
                 spotify_id: trackID,
+                spotify_album_id: entry.spotifyAlbumId,
                 image_url: entry.resolvedArtworkURL,
                 preview_url: entry.previewURL,
                 duration_ms: entry.durationMs ?? 0

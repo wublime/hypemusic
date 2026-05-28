@@ -82,24 +82,35 @@ struct OnboardingFlowView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            if step > 0 {
-                Button("Back") { withAnimation { step -= 1; saveError = nil } }
-                    .font(.system(size: 15, weight: .semibold))
+            HStack(spacing: 8) {
+                if step > 0 {
+                    Button { withAnimation { step -= 1; saveError = nil } } label: {
+                        Text("Back")
+                            .font(.system(size: 15, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     .foregroundColor(palette.secondaryText(for: colorScheme))
                     .padding(.vertical, 14)
-                    .padding(.horizontal, 18)
-            }
+                    .padding(.horizontal, 14)
+                }
 
-            if step == 2 {
-                Button("Skip") { Task { await finish() } }
-                    .font(.system(size: 15, weight: .semibold))
+                if step == 2 {
+                    Button { Task { await finish() } } label: {
+                        Text("Skip")
+                            .font(.system(size: 15, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                     .foregroundColor(palette.secondaryText(for: colorScheme))
                     .padding(.vertical, 14)
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 14)
                     .disabled(isSaving)
+                }
             }
+            .fixedSize()
 
-            Spacer()
+            Spacer(minLength: 8)
 
             Button(action: { Task { await advance() } }) {
                 HStack(spacing: 8) {
@@ -108,9 +119,10 @@ struct OnboardingFlowView: View {
                     }
                     Text(primaryLabel)
                         .font(.system(size: 16, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundColor(.black)
-                .frame(minWidth: 140)
                 .padding(.vertical, 14)
                 .padding(.horizontal, 22)
                 .background(palette.accent)

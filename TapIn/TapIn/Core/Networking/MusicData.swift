@@ -226,6 +226,7 @@ struct ReviewDTO: Codable {
     let id: Int
     let user_id: String
     let username: String?
+    let avatar_url: String?
     let review_kind: String?
     let spotify_album_id: String
     let spotify_track_id: String?
@@ -309,9 +310,10 @@ struct ReviewCreateBody: Codable {
         score: Double,
         body: String
     ) -> ReviewCreateBody {
-        ReviewCreateBody(
+        let albumId = song.spotify_album_id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return ReviewCreateBody(
             review_kind: ReviewKind.song.rawValue,
-            spotify_album_id: "",
+            spotify_album_id: albumId,
             spotify_track_id: song.spotify_id,
             album_title: song.name,
             parent_album_title: song.album.isEmpty ? nil : song.album,
@@ -372,6 +374,7 @@ struct AlbumDetail: Codable, Equatable {
     let release_date: String
     let spotify_id: String
     let image_url: String?
+    let artist_spotify_id: String?
     let tracks: [AlbumTrack]
     let stats: AlbumStats
 
@@ -405,6 +408,67 @@ struct Artist: Codable, Identifiable, Equatable, Hashable {
     }
 }
 
+/// Album row on the artist detail page (catalog + TapIn stats).
+struct ArtistAlbum: Codable, Equatable, Identifiable {
+    let name: String
+    let artist: String
+    let release_date: String
+    let spotify_id: String
+    let image_url: String?
+    let stats: AlbumStats
+
+    var id: String { spotify_id }
+
+    var releaseYear: String { String(release_date.prefix(4)) }
+
+    var asAlbum: Album {
+        Album(
+            name: name,
+            artist: artist,
+            release_date: release_date,
+            spotify_id: spotify_id,
+            image_url: image_url
+        )
+    }
+}
+
+/// Matches `GET /api/artists/{spotify_id}`.
+struct ArtistDetail: Codable, Equatable {
+    let name: String
+    let spotify_id: String
+    let image_url: String?
+    let genres: [String]
+    let follower_count: Int?
+    let popularity: Int?
+    let popular_albums: [ArtistAlbum]
+    let is_following: Bool
+    let is_favorite: Bool
+}
+
+/// Favorite artist row for profile (`GET /users/me/favorite-artists`).
+struct FavoriteArtist: Codable, Identifiable, Equatable, Hashable {
+    let spotify_id: String
+    let name: String
+    let image_url: String?
+
+    var id: String { spotify_id }
+
+    var asArtist: Artist {
+        Artist(
+            name: name,
+            spotify_id: spotify_id,
+            image_url: image_url,
+            genres: [],
+            follower_count: nil
+        )
+    }
+}
+
+private struct ArtistPreferenceBody: Codable {
+    let name: String
+    let image_url: String?
+}
+
 /// Matches `/api/search/songs` JSON. Spotify calls these "tracks"; we
 /// expose them as "songs" to match the Apple Music vocabulary used in our UI.
 struct Song: Codable, Identifiable, Equatable, Hashable {
@@ -413,6 +477,8 @@ struct Song: Codable, Identifiable, Equatable, Hashable {
     let album: String
     let release_date: String
     let spotify_id: String
+    /// Parent release id from Spotify (`album.id` on the track).
+    let spotify_album_id: String?
     let image_url: String?
     let preview_url: String?
     let duration_ms: Int
@@ -556,6 +622,77 @@ struct API {
     /// Hits `/api/search/artists?query=…`.
     func searchArtists(query: String) async throws -> [Artist] {
         try await searchEntity(path: "/api/search/artists", query: query)
+    }
+
+    /// `GET /api/artists/{spotify_id}` — artist page with albums and TapIn scores.
+    func fetchArtistDetail(spotifyId: String, token: String?) async throws -> ArtistDetail {
+        let encoded = spotifyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spotifyId
+        return try await request(
+            method: "GET",
+            path: "/api/artists/\(encoded)",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func followArtist(spotifyId: String, token: String, name: String, imageUrl: String?) async throws {
+        let encoded = spotifyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spotifyId
+        let body = ArtistPreferenceBody(name: name, image_url: imageUrl)
+        try await requestNoContent(
+            method: "PUT",
+            path: "/api/artists/\(encoded)/follow",
+            token: token,
+            body: body
+        )
+    }
+
+    func unfollowArtist(spotifyId: String, token: String) async throws {
+        let encoded = spotifyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spotifyId
+        try await requestNoContent(
+            method: "DELETE",
+            path: "/api/artists/\(encoded)/follow",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func favoriteArtist(spotifyId: String, token: String, name: String, imageUrl: String?) async throws {
+        let encoded = spotifyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spotifyId
+        let body = ArtistPreferenceBody(name: name, image_url: imageUrl)
+        try await requestNoContent(
+            method: "PUT",
+            path: "/api/artists/\(encoded)/favorite",
+            token: token,
+            body: body
+        )
+    }
+
+    func unfavoriteArtist(spotifyId: String, token: String) async throws {
+        let encoded = spotifyId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? spotifyId
+        try await requestNoContent(
+            method: "DELETE",
+            path: "/api/artists/\(encoded)/favorite",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func fetchFavoriteArtists(token: String) async throws -> [FavoriteArtist] {
+        try await request(
+            method: "GET",
+            path: "/users/me/favorite-artists",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func fetchFollowedArtists(token: String) async throws -> [FavoriteArtist] {
+        try await request(
+            method: "GET",
+            path: "/users/me/followed-artists",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
     }
 
     /// Hits `/api/search/songs?query=…`.
@@ -881,6 +1018,41 @@ struct API {
             req.httpBody = try encoder.encode(body)
         }
         return try await send(req)
+    }
+
+    private func requestNoContent<B: Encodable>(
+        method: String,
+        path: String,
+        token: String?,
+        body: B?
+    ) async throws {
+        let url = APIConfig.baseURL.appendingPathComponent(path)
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if let token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try encoder.encode(body)
+        }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw APIError.transport(error)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.badStatus(-1, "non-HTTP response")
+        }
+        guard http.statusCode == 204 || (200..<300).contains(http.statusCode) else {
+            let bodyText = String(data: data, encoding: .utf8) ?? ""
+            if http.statusCode == 401 {
+                throw APIError.unauthorized(bodyText)
+            }
+            throw APIError.badStatus(http.statusCode, bodyText)
+        }
     }
 
     private func send<R: Decodable>(_ request: URLRequest) async throws -> R {

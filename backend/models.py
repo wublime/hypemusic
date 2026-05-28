@@ -24,6 +24,38 @@ class Release(Base):
     countdown: Mapped[str] = mapped_column(String(128), nullable=False)
 
 
+class UserArtistPreference(Base):
+    """Per-user follow (release alerts) and favorite artist flags."""
+
+    __tablename__ = "user_artist_preferences"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    spotify_artist_id: Mapped[str] = mapped_column(
+        String(128), primary_key=True, index=True
+    )
+    artist_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    image_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    notify_on_release: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    is_favorite: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+
 class Review(Base):
     """User-written album or song review keyed by Spotify catalog ids."""
 

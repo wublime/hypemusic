@@ -186,6 +186,13 @@ struct HomeView: View {
                                 reviewId: post.id,
                                 commentCount: count
                             )
+                        },
+                        onReviewPosted: {
+                            Task {
+                                await networkManager.fetchAllReviewFeeds(
+                                    accessToken: auth.accessToken
+                                )
+                            }
                         }
                     )
                 }

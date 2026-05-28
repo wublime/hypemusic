@@ -179,6 +179,7 @@ class AlbumDetailOut(BaseModel):
     release_date: str
     spotify_id: str
     image_url: Optional[str] = None
+    artist_spotify_id: Optional[str] = None
     tracks: list[AlbumTrackOut] = []
     stats: AlbumStatsOut
 
@@ -193,6 +194,39 @@ class ArtistOut(BaseModel):
     follower_count: Optional[int] = None
 
 
+class ArtistAlbumOut(AlbumOut):
+    """Album on an artist page with TapIn aggregate stats."""
+
+    stats: AlbumStatsOut
+
+
+class ArtistDetailOut(BaseModel):
+    """Full artist page: Spotify metadata and discography."""
+
+    name: str
+    spotify_id: str
+    image_url: Optional[str] = None
+    genres: list[str] = []
+    follower_count: Optional[int] = None
+    popularity: Optional[int] = None
+    popular_albums: list[ArtistAlbumOut] = []
+    is_following: bool = False
+    is_favorite: bool = False
+
+
+class ArtistPreferenceIn(BaseModel):
+    """Client-provided display fields when following or favoriting an artist."""
+
+    name: str
+    image_url: Optional[str] = None
+
+
+class FavoriteArtistOut(BaseModel):
+    spotify_id: str
+    name: str
+    image_url: Optional[str] = None
+
+
 class SongOut(BaseModel):
     """Simplified track record returned by `/api/search/songs`.
 
@@ -205,6 +239,7 @@ class SongOut(BaseModel):
     album: str
     release_date: str
     spotify_id: str
+    spotify_album_id: str = ""
     image_url: Optional[str] = None
     preview_url: Optional[str] = None
     duration_ms: int = 0
@@ -246,6 +281,7 @@ class ReviewOut(BaseModel):
     id: int
     user_id: UUID
     username: Optional[str] = None
+    avatar_url: Optional[str] = None
     review_kind: ReviewKind = "album"
     spotify_album_id: str
     spotify_track_id: Optional[str] = None
