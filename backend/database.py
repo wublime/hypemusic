@@ -230,6 +230,115 @@ def ensure_schema() -> None:
                 "ON user_artist_preferences (spotify_artist_id)"
             )
         )
+        conn.execute(
+            text(
+                "ALTER TABLE user_artist_preferences "
+                "ADD COLUMN IF NOT EXISTS release_alert_baseline_at "
+                "TIMESTAMPTZ NOT NULL DEFAULT NOW()"
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS catalog_releases (
+                    spotify_album_id VARCHAR(128) PRIMARY KEY,
+                    spotify_artist_id VARCHAR(128) NOT NULL,
+                    artist_name VARCHAR(512) NOT NULL,
+                    release_title VARCHAR(512) NOT NULL,
+                    release_date DATE,
+                    album_type VARCHAR(32) NOT NULL DEFAULT 'album',
+                    artwork_url TEXT,
+                    apple_music_album_id VARCHAR(128),
+                    spotify_url TEXT,
+                    apple_music_url TEXT,
+                    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_catalog_releases_artist_id "
+                "ON catalog_releases (spotify_artist_id)"
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS artist_poll_states (
+                    spotify_artist_id VARCHAR(128) PRIMARY KEY,
+                    baseline_completed_at TIMESTAMPTZ,
+                    last_polled_at TIMESTAMPTZ,
+                    consecutive_failures INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS artist_catalog_links (
+                    spotify_artist_id VARCHAR(128) PRIMARY KEY,
+                    apple_music_artist_id VARCHAR(128) NOT NULL,
+                    resolved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    type VARCHAR(32) NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    read_at TIMESTAMPTZ,
+                    title VARCHAR(512) NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    artwork_url TEXT,
+                    actor_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+                    actor_username VARCHAR(20),
+                    actor_avatar_url TEXT,
+                    review_id INTEGER REFERENCES reviews(id) ON DELETE CASCADE,
+                    comment_id INTEGER REFERENCES review_comments(id) ON DELETE CASCADE,
+                    spotify_artist_id VARCHAR(128),
+                    spotify_album_id VARCHAR(128),
+                    apple_music_album_id VARCHAR(128),
+                    release_date DATE,
+                    spotify_url TEXT,
+                    apple_music_url TEXT
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_alerts_user_release
+                ON alerts (user_id, spotify_album_id)
+                WHERE type = 'artist_release' AND spotify_album_id IS NOT NULL
+                """
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_alerts_user_created "
+                "ON alerts (user_id, created_at DESC)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_alerts_user_unread "
+                "ON alerts (user_id) WHERE read_at IS NULL"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_alerts_user_type_created "
+                "ON alerts (user_id, type, created_at DESC)"
+            )
+        )
 
 
 def get_db():

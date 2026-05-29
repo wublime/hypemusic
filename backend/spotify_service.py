@@ -12,6 +12,7 @@ import base64
 import os
 import threading
 import time
+from datetime import date
 from typing import Any, Optional
 
 import httpx
@@ -23,6 +24,36 @@ SPOTIFY_API_BASE = "https://api.spotify.com/v1"
 # Refresh the cached token a minute before its real expiry to avoid races
 # where we hand out a token that expires mid-request.
 TOKEN_REFRESH_LEEWAY_SECONDS = 60
+
+# Minimum gap between Spotify Web API calls (shared across all instances in-process).
+_MIN_REQUEST_INTERVAL = float(os.environ.get("SPOTIFY_MIN_REQUEST_INTERVAL_SEC", "0.5"))
+_RATE_LIMIT_LOCK = threading.Lock()
+_LAST_REQUEST_AT = 0.0
+
+# Retries for 429 / transient errors.
+_SPOTIFY_MAX_ATTEMPTS = int(os.environ.get("SPOTIFY_MAX_ATTEMPTS", "5"))
+
+
+def _pace_spotify_request() -> None:
+    """Serialize requests slightly to avoid Client Credentials burst 429s."""
+    global _LAST_REQUEST_AT
+    with _RATE_LIMIT_LOCK:
+        now = time.time()
+        wait = _MIN_REQUEST_INTERVAL - (now - _LAST_REQUEST_AT)
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_REQUEST_AT = time.time()
+
+
+def _retry_after_seconds(resp: httpx.Response) -> float:
+    raw = (resp.headers.get("Retry-After") or "").strip()
+    if raw.isdigit():
+        return min(float(raw), 60.0)
+    return 2.0
+
+
+def _spotify_error_detail(resp: httpx.Response) -> str:
+    return (resp.text or "").strip() or f"HTTP {resp.status_code}"
 
 
 class SpotifyService:
@@ -93,10 +124,84 @@ class SpotifyService:
     # ------------------------------------------------------------------
 
     # Spotify's docs say `limit` accepts 1-50, but as of 2026 the live
-    # `/v1/search` endpoint rejects anything above 10 with `{"status":400,
-    # "message":"Invalid limit"}`. Default to 10 and clamp aggressively so
-    # callers can't trip the cap by accident.
+    # `/v1/search` and `/v1/artists/{id}/albums` endpoints reject anything
+    # above 10 with `{"status":400,"message":"Invalid limit"}`.
     SEARCH_MAX_LIMIT = 10
+    ARTIST_ALBUMS_PAGE_LIMIT = 10
+
+    def _request_json(
+        self,
+        *,
+        url: str,
+        params: dict[str, Any] | None = None,
+        not_found_label: str | None = None,
+        error_prefix: str = "Spotify request failed",
+    ) -> dict[str, Any]:
+        """GET with pacing, 429 Retry-After, and transient retries."""
+        last_error: str | None = None
+
+        for attempt in range(_SPOTIFY_MAX_ATTEMPTS):
+            _pace_spotify_request()
+            token = self.get_access_token()
+            try:
+                with httpx.Client(timeout=20.0) as client:
+                    resp = client.get(
+                        url,
+                        headers={"Authorization": f"Bearer {token}"},
+                        params=params,
+                    )
+            except httpx.TimeoutException:
+                last_error = f"{error_prefix}: timed out"
+                time.sleep(0.35 * (attempt + 1))
+                continue
+            except httpx.HTTPError as exc:
+                last_error = f"{error_prefix}: {exc}"
+                time.sleep(0.35 * (attempt + 1))
+                continue
+
+            if resp.status_code == 401:
+                self._invalidate_token()
+                last_error = "Spotify auth expired"
+                continue
+
+            if resp.status_code == 429:
+                wait = _retry_after_seconds(resp)
+                last_error = f"{error_prefix}: {_spotify_error_detail(resp)}"
+                time.sleep(wait)
+                continue
+
+            if resp.status_code == 404 and not_found_label:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"{not_found_label} not found on Spotify",
+                )
+
+            if resp.status_code in (502, 503, 504):
+                last_error = f"{error_prefix}: {_spotify_error_detail(resp)}"
+                time.sleep(0.35 * (attempt + 1))
+                continue
+
+            if resp.status_code != 200:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"{error_prefix}: {_spotify_error_detail(resp)}",
+                )
+
+            try:
+                data = resp.json()
+            except ValueError:
+                last_error = "Spotify returned invalid JSON"
+                time.sleep(0.25 * (attempt + 1))
+                continue
+
+            if not isinstance(data, dict):
+                raise HTTPException(status_code=502, detail="Spotify returned unexpected payload")
+            return data
+
+        raise HTTPException(
+            status_code=502,
+            detail=last_error or error_prefix,
+        )
 
     def _call_search(
         self, query: str, type_: str, limit: int
@@ -112,54 +217,10 @@ class SpotifyService:
             return {}
 
         clamped_limit = max(1, min(int(limit), self.SEARCH_MAX_LIMIT))
-        last_error: str | None = None
-
-        for attempt in range(3):
-            token = self.get_access_token()
-            try:
-                with httpx.Client(timeout=20.0) as client:
-                    resp = client.get(
-                        f"{SPOTIFY_API_BASE}/search",
-                        headers={"Authorization": f"Bearer {token}"},
-                        params={"q": query, "type": type_, "limit": clamped_limit},
-                    )
-            except httpx.TimeoutException:
-                last_error = "Spotify search timed out"
-                time.sleep(0.25 * (attempt + 1))
-                continue
-            except httpx.HTTPError as exc:
-                last_error = f"Spotify search network error: {exc}"
-                time.sleep(0.25 * (attempt + 1))
-                continue
-
-            if resp.status_code == 401:
-                self._invalidate_token()
-                last_error = "Spotify auth expired"
-                continue
-
-            if resp.status_code in (502, 503, 504):
-                detail = (resp.text or "").strip() or f"HTTP {resp.status_code}"
-                last_error = f"Spotify search failed: {detail}"
-                time.sleep(0.35 * (attempt + 1))
-                continue
-
-            if resp.status_code != 200:
-                detail = (resp.text or "").strip() or f"HTTP {resp.status_code}"
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Spotify search failed: {detail}",
-                )
-
-            try:
-                return resp.json()
-            except ValueError:
-                last_error = "Spotify returned invalid JSON"
-                time.sleep(0.25 * (attempt + 1))
-                continue
-
-        raise HTTPException(
-            status_code=502,
-            detail=last_error or "Spotify search failed",
+        return self._request_json(
+            url=f"{SPOTIFY_API_BASE}/search",
+            params={"q": query, "type": type_, "limit": clamped_limit},
+            error_prefix="Spotify search failed",
         )
 
     def search_albums(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
@@ -298,7 +359,7 @@ class SpotifyService:
         albums_by_id: dict[str, dict[str, Any]] = {}
         path = (
             f"/artists/{spotify_id}/albums"
-            "?include_groups=album&market=US&limit=10"
+            f"?include_groups=album&market=US&limit={self.ARTIST_ALBUMS_PAGE_LIMIT}"
         )
         payload = self._get_api_json(path, not_found_label="Artist")
         items = payload.get("items") or []
@@ -308,8 +369,10 @@ class SpotifyService:
             aid = (item.get("id") or "").strip()
             if aid and aid not in albums_by_id:
                 albums_by_id[aid] = item
+        # One page (10) is usually enough for top 8; cap extra paging to limit API load.
+        fetch_cap = min(20, max(top_n * 2, 10))
         next_url = payload.get("next")
-        while next_url and len(albums_by_id) < 30:
+        while next_url and len(albums_by_id) < fetch_cap:
             page = self._get_absolute_json(next_url)
             for item in page.get("items") or []:
                 if not isinstance(item, dict):
@@ -319,7 +382,7 @@ class SpotifyService:
                     albums_by_id[aid] = item
             next_url = page.get("next")
 
-        album_ids = list(albums_by_id.keys())[:30]
+        album_ids = list(albums_by_id.keys())[:fetch_cap]
         if not album_ids:
             return []
 
@@ -354,115 +417,104 @@ class SpotifyService:
         enriched.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
         return [album for _, _, album in enriched[:top_n]]
 
+    def get_artist_discography(
+        self,
+        spotify_id: str,
+        *,
+        max_albums: int = 50,
+        min_release_date: date | None = None,
+    ) -> list[dict[str, Any]]:
+        """Albums and singles for release polling (not popularity-ranked).
+
+        Uses ``/artists/{id}/albums`` list items only. Batch ``GET /albums?ids=``
+        often returns 403 under Client Credentials when the set mixes
+        region-restricted releases; list payloads already include
+        ``album_type``, ``release_date``, and artwork.
+        """
+        spotify_id = (spotify_id or "").strip()
+        if not spotify_id:
+            return []
+        max_albums = max(1, min(int(max_albums), 50))
+        max_pages = max(1, (max_albums + self.ARTIST_ALBUMS_PAGE_LIMIT - 1) // self.ARTIST_ALBUMS_PAGE_LIMIT)
+
+        albums_by_id: dict[str, dict[str, Any]] = {}
+        page_limit = self.ARTIST_ALBUMS_PAGE_LIMIT
+        path = (
+            f"/artists/{spotify_id}/albums"
+            f"?include_groups=album,single&market=US&limit={page_limit}"
+        )
+        def _ingest_page(page_payload: dict[str, Any]) -> bool:
+            """Ingest items; return False when releases are older than ``min_release_date``."""
+            for item in page_payload.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                if min_release_date:
+                    raw_date = (item.get("release_date") or "").strip()
+                    if raw_date and raw_date[:10] < min_release_date.isoformat():
+                        return False
+                aid = (item.get("id") or "").strip()
+                if aid and aid not in albums_by_id:
+                    albums_by_id[aid] = item
+            return True
+
+        payload = self._get_api_json(path, not_found_label="Artist")
+        pages_fetched = 1
+        if not _ingest_page(payload):
+            next_url = None
+        else:
+            next_url = payload.get("next")
+        while next_url and len(albums_by_id) < max_albums and pages_fetched < max_pages:
+            page = self._get_absolute_json(next_url)
+            pages_fetched += 1
+            if not _ingest_page(page):
+                break
+            next_url = page.get("next")
+
+        enriched: list[dict[str, Any]] = []
+        for aid in list(albums_by_id.keys())[:max_albums]:
+            item = albums_by_id[aid]
+            album_type = (item.get("album_type") or "album").strip().lower()
+            if album_type in ("compilation", "appears_on"):
+                continue
+            enriched.append(self._simplify_discography_album(item, spotify_id))
+        return enriched
+
+    @staticmethod
+    def _simplify_discography_album(
+        item: dict[str, Any], spotify_artist_id: str
+    ) -> dict[str, Any]:
+        artists = item.get("artists") or []
+        artist = ", ".join(a.get("name", "") for a in artists) or "Unknown"
+        images = item.get("images") or []
+        image_url = None
+        if images and isinstance(images[0], dict):
+            image_url = images[0].get("url")
+        album_id = (item.get("id") or "").strip()
+        release_date = item.get("release_date", "") or ""
+        album_type = (item.get("album_type") or "album").strip().lower()
+        return {
+            "name": item.get("name", ""),
+            "artist": artist,
+            "release_date": release_date,
+            "spotify_id": album_id,
+            "spotify_album_id": album_id,
+            "image_url": image_url,
+            "album_type": album_type,
+            "spotify_artist_id": spotify_artist_id,
+            "spotify_url": f"https://open.spotify.com/album/{album_id}" if album_id else None,
+        }
+
     def _get_api_json(self, path: str, *, not_found_label: str = "Album") -> dict[str, Any]:
         """GET ``/v1{path}`` with token refresh + transient retry."""
         path = path if path.startswith("/") else f"/{path}"
-        last_error: str | None = None
-
-        for attempt in range(3):
-            token = self.get_access_token()
-            try:
-                with httpx.Client(timeout=20.0) as client:
-                    resp = client.get(
-                        f"{SPOTIFY_API_BASE}{path}",
-                        headers={"Authorization": f"Bearer {token}"},
-                    )
-            except httpx.TimeoutException:
-                last_error = "Spotify request timed out"
-                time.sleep(0.25 * (attempt + 1))
-                continue
-            except httpx.HTTPError as exc:
-                last_error = f"Spotify network error: {exc}"
-                time.sleep(0.25 * (attempt + 1))
-                continue
-
-            if resp.status_code == 401:
-                self._invalidate_token()
-                last_error = "Spotify auth expired"
-                continue
-
-            if resp.status_code == 404:
-                raise HTTPException(
-                    status_code=404,
-                    detail=f"{not_found_label} not found on Spotify",
-                )
-
-            if resp.status_code in (502, 503, 504):
-                detail = (resp.text or "").strip() or f"HTTP {resp.status_code}"
-                last_error = f"Spotify request failed: {detail}"
-                time.sleep(0.35 * (attempt + 1))
-                continue
-
-            if resp.status_code != 200:
-                detail = (resp.text or "").strip() or f"HTTP {resp.status_code}"
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Spotify request failed: {detail}",
-                )
-
-            try:
-                data = resp.json()
-            except ValueError:
-                last_error = "Spotify returned invalid JSON"
-                time.sleep(0.25 * (attempt + 1))
-                continue
-
-            if not isinstance(data, dict):
-                raise HTTPException(status_code=502, detail="Spotify returned unexpected payload")
-            return data
-
-        raise HTTPException(
-            status_code=502,
-            detail=last_error or "Spotify request failed",
+        return self._request_json(
+            url=f"{SPOTIFY_API_BASE}{path}",
+            not_found_label=not_found_label,
         )
 
     def _get_absolute_json(self, url: str) -> dict[str, Any]:
         """Follow a Spotify paging ``next`` URL."""
-        last_error: str | None = None
-        for attempt in range(3):
-            token = self.get_access_token()
-            try:
-                with httpx.Client(timeout=20.0) as client:
-                    resp = client.get(
-                        url,
-                        headers={"Authorization": f"Bearer {token}"},
-                    )
-            except httpx.TimeoutException:
-                last_error = "Spotify request timed out"
-                time.sleep(0.25 * (attempt + 1))
-                continue
-            except httpx.HTTPError as exc:
-                last_error = f"Spotify network error: {exc}"
-                time.sleep(0.25 * (attempt + 1))
-                continue
-
-            if resp.status_code == 401:
-                self._invalidate_token()
-                last_error = "Spotify auth expired"
-                continue
-
-            if resp.status_code != 200:
-                detail = (resp.text or "").strip() or f"HTTP {resp.status_code}"
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Spotify request failed: {detail}",
-                )
-
-            try:
-                data = resp.json()
-            except ValueError:
-                last_error = "Spotify returned invalid JSON"
-                time.sleep(0.25 * (attempt + 1))
-                continue
-
-            if not isinstance(data, dict):
-                raise HTTPException(status_code=502, detail="Spotify returned unexpected payload")
-            return data
-
-        raise HTTPException(
-            status_code=502,
-            detail=last_error or "Spotify request failed",
-        )
+        return self._request_json(url=url)
 
     @staticmethod
     def _simplify_album_tracks(items: list[Any]) -> list[dict[str, Any]]:

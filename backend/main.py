@@ -32,6 +32,7 @@ from auth import (
 )
 from database import Base, engine, ensure_schema, get_db
 from models import (  # noqa: F401
+    Alert,
     DropRequest,
     Friendship,
     Release,
@@ -41,6 +42,7 @@ from models import (  # noqa: F401
     User,
     UserArtistPreference,
 )
+from alert_service import list_alerts, mark_alert_read, mark_all_alerts_read
 from review_engagement import (
     create_review_comment,
     delete_review_comment,
@@ -78,6 +80,9 @@ from schemas import (
     ArtistAlbumOut,
     ArtistDetailOut,
     ArtistOut,
+    AlertOut,
+    AlertsReadAllIn,
+    AlertsReadAllOut,
     ArtistPreferenceIn,
     FavoriteArtistOut,
     CheckUsernameOut,
@@ -1546,6 +1551,7 @@ def _upsert_artist_preference(
 ) -> UserArtistPreference:
     row = db.get(UserArtistPreference, (user.id, spotify_artist_id))
     if row is None:
+        now = datetime.now(timezone.utc)
         row = UserArtistPreference(
             user_id=user.id,
             spotify_artist_id=spotify_artist_id,
@@ -1553,6 +1559,7 @@ def _upsert_artist_preference(
             image_url=image_url,
             notify_on_release=bool(notify_on_release),
             is_favorite=bool(is_favorite),
+            release_alert_baseline_at=now,
         )
         db.add(row)
     else:
@@ -1561,6 +1568,8 @@ def _upsert_artist_preference(
         if image_url is not None:
             row.image_url = image_url
         if notify_on_release is not None:
+            if notify_on_release and not row.notify_on_release:
+                row.release_alert_baseline_at = datetime.now(timezone.utc)
             row.notify_on_release = notify_on_release
         if is_favorite is not None:
             row.is_favorite = is_favorite
@@ -1767,6 +1776,75 @@ def list_followed_artists(
         )
         for r in rows
     ]
+
+
+def _alert_to_out(row: Alert) -> AlertOut:
+    return AlertOut(
+        id=row.id,
+        type=row.type,
+        created_at=row.created_at,
+        read_at=row.read_at,
+        title=row.title,
+        body=row.body,
+        artwork_url=row.artwork_url,
+        actor_user_id=row.actor_user_id,
+        actor_username=row.actor_username,
+        actor_avatar_url=row.actor_avatar_url,
+        review_id=row.review_id,
+        comment_id=row.comment_id,
+        spotify_artist_id=row.spotify_artist_id,
+        spotify_album_id=row.spotify_album_id,
+        apple_music_album_id=row.apple_music_album_id,
+        release_date=row.release_date,
+        spotify_url=row.spotify_url,
+        apple_music_url=row.apple_music_url,
+    )
+
+
+@app.get("/users/me/alerts", response_model=list[AlertOut])
+def get_my_alerts(
+    type: str | None = None,
+    unread_only: bool = False,
+    limit: int = 50,
+    before: datetime | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    types: list[str] | None = None
+    if type:
+        types = [t.strip() for t in type.split(",") if t.strip()]
+    rows = list_alerts(
+        db,
+        current_user.id,
+        types=types,
+        unread_only=unread_only,
+        limit=limit,
+        before=before,
+    )
+    return [_alert_to_out(r) for r in rows]
+
+
+@app.patch("/users/me/alerts/{alert_id}/read", response_model=AlertOut)
+def mark_my_alert_read(
+    alert_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    row = mark_alert_read(db, current_user.id, alert_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    return _alert_to_out(row)
+
+
+@app.post("/users/me/alerts/read-all", response_model=AlertsReadAllOut)
+def mark_my_alerts_read_all(
+    body: AlertsReadAllIn | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    alert_type = body.type if body else None
+    count = mark_all_alerts_read(db, current_user.id, alert_type=alert_type)
+    return AlertsReadAllOut(marked_read=count)
 
 
 @app.get("/api/search/songs", response_model=list[SongOut])

@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from alert_service import create_social_comment_alert, create_social_like_alert
 from models import Review, ReviewComment, ReviewLike, User
 
 
@@ -78,6 +79,7 @@ def toggle_review_like(db: Session, user_id: uuid.UUID, review_id: int) -> tuple
             ReviewLike.user_id == user_id,
         )
     )
+    actor = db.get(User, user_id)
     if existing is not None:
         db.delete(existing)
         liked = False
@@ -85,6 +87,16 @@ def toggle_review_like(db: Session, user_id: uuid.UUID, review_id: int) -> tuple
         db.add(ReviewLike(review_id=review_id, user_id=user_id))
         liked = True
     db.commit()
+    if liked and actor is not None:
+        create_social_like_alert(
+            db,
+            review_owner_id=review.user_id,
+            actor=actor,
+            review_id=review_id,
+            review_album_title=review.album_title,
+            review_score=review.score,
+            review_image_url=review.image_url,
+        )
     count = db.scalar(
         select(func.count()).select_from(ReviewLike).where(ReviewLike.review_id == review_id)
     )
@@ -142,6 +154,31 @@ def create_review_comment(
     db.add(row)
     db.commit()
     db.refresh(row)
+    actor = db.get(User, user.id)
+    if actor is not None:
+        if review.user_id != user.id:
+            create_social_comment_alert(
+                db,
+                recipient_id=review.user_id,
+                actor=actor,
+                review_id=review_id,
+                comment_id=row.id,
+                review_album_title=review.album_title,
+                comment_body=text,
+                review_image_url=review.image_url,
+            )
+        if parent_id is not None and parent is not None and parent.user_id != user.id:
+            if parent.user_id != review.user_id:
+                create_social_comment_alert(
+                    db,
+                    recipient_id=parent.user_id,
+                    actor=actor,
+                    review_id=review_id,
+                    comment_id=row.id,
+                    review_album_title=review.album_title,
+                    comment_body=text,
+                    review_image_url=review.image_url,
+                )
     return row
 
 

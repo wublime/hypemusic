@@ -135,6 +135,18 @@ TapIn/
 
 Backend: `../../backend/` — FastAPI, `auth.py` (Apple + app JWT), Postgres models.
 
+### Release alerts worker
+
+```bash
+cd ../../backend && source .venv/bin/activate
+set -a; source .env; set +a
+python -m release_poll_worker
+```
+
+Schedule every ~30 minutes in production. Requires `APPLE_MUSIC_*` env vars and followed artists with `notify_on_release` in the DB.
+
+Pivot notes (Apple-primary catalog, branch workflow): [`../../docs/apple-primary-pivot.md`](../../docs/apple-primary-pivot.md).
+
 ## Design
 
 - Primary accent: `#FFB300` (`Color(hexString:)` in `Core/Extensions/Color+Hex.swift`)

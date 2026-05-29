@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal, Optional
 from uuid import UUID
 
@@ -225,6 +225,38 @@ class FavoriteArtistOut(BaseModel):
     spotify_id: str
     name: str
     image_url: Optional[str] = None
+
+
+AlertType = Literal["artist_release", "social_like", "social_comment"]
+
+
+class AlertOut(BaseModel):
+    id: UUID
+    type: AlertType
+    created_at: datetime
+    read_at: Optional[datetime] = None
+    title: str
+    body: str
+    artwork_url: Optional[str] = None
+    actor_user_id: Optional[UUID] = None
+    actor_username: Optional[str] = None
+    actor_avatar_url: Optional[str] = None
+    review_id: Optional[int] = None
+    comment_id: Optional[int] = None
+    spotify_artist_id: Optional[str] = None
+    spotify_album_id: Optional[str] = None
+    apple_music_album_id: Optional[str] = None
+    release_date: Optional[date] = None
+    spotify_url: Optional[str] = None
+    apple_music_url: Optional[str] = None
+
+
+class AlertsReadAllIn(BaseModel):
+    type: Optional[AlertType] = None
+
+
+class AlertsReadAllOut(BaseModel):
+    marked_read: int
 
 
 class SongOut(BaseModel):

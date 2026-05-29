@@ -165,6 +165,50 @@ struct FriendRequestDTO: Codable, Identifiable, Equatable {
     let status: String
 }
 
+enum AlertType: String, Codable, CaseIterable {
+    case artistRelease = "artist_release"
+    case socialLike = "social_like"
+    case socialComment = "social_comment"
+}
+
+struct AlertDTO: Codable, Identifiable, Equatable {
+    let id: String
+    let type: String
+    let created_at: String
+    let read_at: String?
+    let title: String
+    let body: String
+    let artwork_url: String?
+    let actor_user_id: String?
+    let actor_username: String?
+    let actor_avatar_url: String?
+    let review_id: Int?
+    let comment_id: Int?
+    let spotify_artist_id: String?
+    let spotify_album_id: String?
+    let apple_music_album_id: String?
+    let release_date: String?
+    let spotify_url: String?
+    let apple_music_url: String?
+
+    var resolvedType: AlertType? {
+        AlertType(rawValue: type)
+    }
+
+    var isUnread: Bool {
+        guard let read_at else { return true }
+        return read_at.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+struct AlertsReadAllBody: Codable {
+    let type: String?
+}
+
+struct AlertsReadAllResponse: Codable {
+    let marked_read: Int
+}
+
 struct FriendDTO: Codable, Identifiable, Equatable {
     let id: String
     let username: String
@@ -775,6 +819,49 @@ struct API {
             path: "/friends/requests/\(requestId)/decline",
             token: token,
             body: Optional<EmptyBody>.none
+        )
+    }
+
+    func fetchAlerts(
+        token: String,
+        types: [AlertType]? = nil,
+        unreadOnly: Bool = false,
+        limit: Int = 50
+    ) async throws -> [AlertDTO] {
+        var components = URLComponents(
+            url: APIConfig.baseURL.appendingPathComponent("/users/me/alerts"),
+            resolvingAgainstBaseURL: false
+        )!
+        var query: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]
+        if let types, !types.isEmpty {
+            query.append(URLQueryItem(name: "type", value: types.map(\.rawValue).joined(separator: ",")))
+        }
+        if unreadOnly {
+            query.append(URLQueryItem(name: "unread_only", value: "true"))
+        }
+        components.queryItems = query
+        var req = URLRequest(url: components.url!)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await send(req)
+    }
+
+    func markAlertRead(token: String, alertId: String) async throws -> AlertDTO {
+        try await request(
+            method: "PATCH",
+            path: "/users/me/alerts/\(alertId)/read",
+            token: token,
+            body: Optional<EmptyBody>.none
+        )
+    }
+
+    func markAllAlertsRead(token: String, type: AlertType? = nil) async throws -> AlertsReadAllResponse {
+        let body = AlertsReadAllBody(type: type?.rawValue)
+        return try await request(
+            method: "POST",
+            path: "/users/me/alerts/read-all",
+            token: token,
+            body: body
         )
     }
 
