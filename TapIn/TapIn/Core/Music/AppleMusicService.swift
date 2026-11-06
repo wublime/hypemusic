@@ -254,7 +254,7 @@ extension AppUser {
         }
     }
 
-    /// Matches backend `effective_music_service`.
+    /// Matches backend `effective_music_service` for feed playback.
     var effectiveFeedService: FeedMusicService? {
         let spotify = spotify_connected
         let apple = apple_music_connected
@@ -263,6 +263,18 @@ extension AppUser {
         if apple && !spotify { return .appleMusic }
         guard let pref = primary_music_service else { return nil }
         return FeedMusicService(rawValue: pref)
+    }
+
+    /// Preferred app for opening albums/tracks (Profile setting, else connected service).
+    var preferredMusicService: FeedMusicService {
+        if let pref = primary_music_service,
+           let service = FeedMusicService(rawValue: pref) {
+            return service
+        }
+        if let effective = effectiveFeedService {
+            return effective
+        }
+        return .appleMusic
     }
 
     var needsPreferredServiceChoice: Bool {

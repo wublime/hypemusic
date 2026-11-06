@@ -143,7 +143,10 @@ struct AlertsView: View {
 
     private func alertCard(_ alert: AlertDTO) -> some View {
         let canOpen = alert.resolvedType == .artistRelease
-            && AlertMusicLinks.canOpenRelease(alert: alert, preferredService: auth.currentUser?.effectiveFeedService)
+            && AlertMusicLinks.canOpenRelease(
+                alert: alert,
+                preferredService: auth.currentUser?.preferredMusicService
+            )
 
         return Button {
             Task { await handleAlertTap(alert) }
@@ -288,7 +291,7 @@ struct AlertsView: View {
         if alert.resolvedType == .artistRelease {
             await AlertMusicLinks.openRelease(
                 alert: alert,
-                preferredService: auth.currentUser?.effectiveFeedService
+                preferredService: auth.currentUser?.preferredMusicService
             )
         }
         guard alert.isUnread else { return }

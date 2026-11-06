@@ -1,4 +1,4 @@
-"""Poll Spotify/Apple catalog for new releases and fan out in-app alerts.
+"""Poll Apple Music catalog for new releases and fan out in-app alerts.
 
 Run: python -m release_poll_worker
 Cron: */30 * * * * (every 30 minutes)
@@ -19,15 +19,11 @@ from sqlalchemy.orm import Session
 load_dotenv()
 
 from alert_service import fan_out_release_alerts, parse_release_date  # noqa: E402
-from apple_music_catalog import AppleMusicCatalog, _normalize_name  # noqa: E402
+from apple_music import mint_developer_token  # noqa: E402
+import catalog_service  # noqa: E402
+from catalog_resolve import enrich_catalog_release_spotify  # noqa: E402
 from database import SessionLocal, ensure_schema  # noqa: E402
-from models import (  # noqa: E402
-    ArtistCatalogLink,
-    ArtistPollState,
-    CatalogRelease,
-    UserArtistPreference,
-)
-from spotify_service import spotify_service  # noqa: E402
+from models import ArtistPollState, CatalogRelease, UserArtistPreference  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +34,10 @@ RELEASE_POLL_ARTIST_DELAY_SEC = float(
 )
 
 
+def _poll_source() -> str:
+    return (os.environ.get("RELEASE_POLL_SOURCE") or "apple").strip().lower()
+
+
 def _enabled() -> bool:
     return os.environ.get("RELEASE_POLL_ENABLED", "1").strip().lower() not in (
         "0",
@@ -46,12 +46,25 @@ def _enabled() -> bool:
     )
 
 
+def _apple_music_configured() -> bool:
+    team = (os.environ.get("APPLE_MUSIC_TEAM_ID") or "").strip()
+    key_id = (os.environ.get("APPLE_MUSIC_KEY_ID") or "").strip()
+    key_path = (os.environ.get("APPLE_MUSIC_PRIVATE_KEY_PATH") or "").strip()
+    return bool(team and key_id and key_path)
+
+
+def _album_artwork_url(album: dict) -> str | None:
+    raw = album.get("artwork_url") or album.get("image_url")
+    return str(raw).strip() if raw else None
+
+
+def _album_apple_music_url(album: dict) -> str | None:
+    raw = album.get("apple_music_url") or album.get("url")
+    return str(raw).strip() if raw else None
+
+
 def _today() -> date:
     return datetime.now(timezone.utc).date()
-
-
-def _parse_release_date(value: str) -> date | None:
-    return parse_release_date(value)
 
 
 def _is_alertable_release(release_date: date | None, *, window_days: int) -> bool:
@@ -65,21 +78,21 @@ def _is_alertable_release(release_date: date | None, *, window_days: int) -> boo
 
 
 def _artists_to_poll(db: Session) -> list[tuple[str, str]]:
-    """Distinct (spotify_artist_id, artist_name) with notify_on_release subscribers."""
+    """Distinct (apple_music_artist_id, artist_name) with notify_on_release subscribers."""
     rows = db.execute(
         select(
-            UserArtistPreference.spotify_artist_id,
+            UserArtistPreference.apple_music_artist_id,
             func.min(UserArtistPreference.artist_name),
         )
         .where(UserArtistPreference.notify_on_release.is_(True))
-        .group_by(UserArtistPreference.spotify_artist_id)
+        .group_by(UserArtistPreference.apple_music_artist_id)
     ).all()
     artists = [(r[0], r[1]) for r in rows if r[0]]
     if len(artists) <= RELEASE_POLL_MAX_ARTISTS:
         return artists
 
     states = {
-        s.spotify_artist_id: s
+        s.apple_music_artist_id: s
         for s in db.scalars(select(ArtistPollState)).all()
     }
     artists.sort(
@@ -92,21 +105,21 @@ def _artists_to_poll(db: Session) -> list[tuple[str, str]]:
     return artists[:RELEASE_POLL_MAX_ARTISTS]
 
 
-def _get_or_create_poll_state(db: Session, spotify_artist_id: str) -> ArtistPollState:
-    row = db.get(ArtistPollState, spotify_artist_id)
+def _get_or_create_poll_state(db: Session, apple_artist_id: str) -> ArtistPollState:
+    row = db.get(ArtistPollState, apple_artist_id)
     if row is None:
-        row = ArtistPollState(spotify_artist_id=spotify_artist_id)
+        row = ArtistPollState(apple_music_artist_id=apple_artist_id)
         db.add(row)
         db.flush()
     return row
 
 
 def _subscribers(
-    db: Session, spotify_artist_id: str
+    db: Session, apple_artist_id: str
 ) -> tuple[list, dict]:
     rows = db.scalars(
         select(UserArtistPreference).where(
-            UserArtistPreference.spotify_artist_id == spotify_artist_id,
+            UserArtistPreference.apple_music_artist_id == apple_artist_id,
             UserArtistPreference.notify_on_release.is_(True),
         )
     ).all()
@@ -119,31 +132,33 @@ def _upsert_catalog_release(
     db: Session,
     album: dict,
     *,
+    apple_artist_id: str,
     artist_name: str,
     first_seen: datetime,
-    apple_album_id: str | None = None,
-    apple_url: str | None = None,
 ) -> CatalogRelease:
-    aid = album["spotify_album_id"]
+    aid = album["apple_music_album_id"]
     existing = db.get(CatalogRelease, aid)
-    release_date = _parse_release_date(album.get("release_date", ""))
+    release_date = parse_release_date(album.get("release_date", ""))
     if existing:
-        if apple_album_id and not existing.apple_music_album_id:
-            existing.apple_music_album_id = apple_album_id
+        if album.get("upc") and not existing.upc:
+            existing.upc = album["upc"]
+        apple_url = _album_apple_music_url(album)
         if apple_url and not existing.apple_music_url:
             existing.apple_music_url = apple_url
+        artwork = _album_artwork_url(album)
+        if artwork and not existing.artwork_url:
+            existing.artwork_url = artwork
         return existing
     row = CatalogRelease(
-        spotify_album_id=aid,
-        spotify_artist_id=album["spotify_artist_id"],
+        apple_music_album_id=aid,
+        apple_music_artist_id=apple_artist_id,
         artist_name=artist_name,
         release_title=album.get("name", ""),
         release_date=release_date,
         album_type=album.get("album_type", "album"),
-        artwork_url=album.get("image_url"),
-        apple_music_album_id=apple_album_id,
-        spotify_url=album.get("spotify_url"),
-        apple_music_url=apple_url,
+        artwork_url=_album_artwork_url(album),
+        upc=album.get("upc"),
+        apple_music_url=_album_apple_music_url(album),
         first_seen_at=first_seen,
     )
     db.add(row)
@@ -151,118 +166,58 @@ def _upsert_catalog_release(
     return row
 
 
-def _match_apple_album(
-    apple_albums: list[dict], album: dict
-) -> tuple[str | None, str | None]:
-    title_norm = _normalize_name(album.get("name", ""))
-    release = _parse_release_date(album.get("release_date", ""))
-    for item in apple_albums:
-        if _normalize_name(item.get("name", "")) != title_norm:
-            continue
-        apple_date = _parse_release_date(item.get("release_date", ""))
-        if release and apple_date and release != apple_date:
-            continue
-        aid = item.get("apple_music_album_id")
-        url = item.get("url")
-        if aid:
-            if not url:
-                sf = os.environ.get("APPLE_MUSIC_STOREFRONT", "us")
-                url = f"https://music.apple.com/{sf}/album/id{aid}"
-            return aid, url
-    return None, None
-
-
-def _resolve_apple_link(
-    db: Session,
-    spotify_artist_id: str,
-    artist_name: str,
-    apple: AppleMusicCatalog,
-) -> str | None:
-    link = db.get(ArtistCatalogLink, spotify_artist_id)
-    if link:
-        return link.apple_music_artist_id
-    apple_id = apple.search_artist_id(artist_name)
-    if not apple_id:
-        return None
-    db.add(
-        ArtistCatalogLink(
-            spotify_artist_id=spotify_artist_id,
-            apple_music_artist_id=apple_id,
-        )
-    )
-    db.commit()
-    return apple_id
-
-
 def poll_artist(
     db: Session,
-    spotify,
-    apple: AppleMusicCatalog,
-    spotify_artist_id: str,
+    apple_artist_id: str,
     artist_name: str,
 ) -> tuple[int, int, bool]:
-    """Returns (new_releases, alerts_created, spotify_failed)."""
-    state = _get_or_create_poll_state(db, spotify_artist_id)
+    """Returns (new_releases, alerts_created, failed)."""
+    state = _get_or_create_poll_state(db, apple_artist_id)
     now = datetime.now(timezone.utc)
-
     is_baseline = state.baseline_completed_at is None
-    min_release_date = None
-    if not is_baseline:
-        min_release_date = _today() - timedelta(days=RELEASE_WINDOW_DAYS)
 
     try:
-        discography = spotify.get_artist_discography(
-            spotify_artist_id,
-            min_release_date=min_release_date,
-        )
+        # Same filtering/dedupe as artist page and album search (full albums only).
+        discography = catalog_service.list_artist_albums(apple_artist_id)
     except Exception as exc:
-        logger.warning("Spotify discography failed for %s: %s", spotify_artist_id, exc)
+        logger.warning("Apple discography failed for %s: %s", apple_artist_id, exc)
         state.consecutive_failures += 1
         state.last_polled_at = now
         db.commit()
         return 0, 0, True
 
-    apple_albums: list[dict] = []
-    try:
-        apple_artist_id = _resolve_apple_link(db, spotify_artist_id, artist_name, apple)
-        if apple_artist_id:
-            apple_albums = apple.list_artist_albums(apple_artist_id)
-    except Exception as exc:
-        logger.warning("Apple catalog failed for %s: %s", spotify_artist_id, exc)
-
     known_ids = set(
         db.scalars(
-            select(CatalogRelease.spotify_album_id).where(
-                CatalogRelease.spotify_artist_id == spotify_artist_id
+            select(CatalogRelease.apple_music_album_id).where(
+                CatalogRelease.apple_music_artist_id == apple_artist_id
             )
         ).all()
     )
 
     new_releases = 0
     alerts_created = 0
-    subscriber_ids, baselines = _subscribers(db, spotify_artist_id)
+    subscriber_ids, baselines = _subscribers(db, apple_artist_id)
 
     for album in discography:
-        aid = album.get("spotify_album_id") or album.get("spotify_id")
+        aid = album.get("apple_music_album_id")
         if not aid:
             continue
-        album["spotify_album_id"] = aid
-        release_date = _parse_release_date(album.get("release_date", ""))
-        apple_id, apple_url = _match_apple_album(apple_albums, album)
-        if apple_id and not apple_url:
-            sf = os.environ.get("APPLE_MUSIC_STOREFRONT", "us")
-            apple_url = f"https://music.apple.com/{sf}/album/id{apple_id}"
 
+        release_date = parse_release_date(album.get("release_date", ""))
         was_known = aid in known_ids
         catalog_row = _upsert_catalog_release(
             db,
             album,
+            apple_artist_id=apple_artist_id,
             artist_name=artist_name,
             first_seen=now,
-            apple_album_id=apple_id,
-            apple_url=apple_url,
         )
         known_ids.add(aid)
+
+        try:
+            enrich_catalog_release_spotify(catalog_row)
+        except Exception as exc:
+            logger.debug("Spotify enrichment skipped for %s: %s", aid, exc)
 
         if is_baseline:
             continue
@@ -279,13 +234,11 @@ def poll_artist(
             catalog_row,
             subscriber_user_ids=subscriber_ids,
             baseline_by_user=baselines,
+            window_days=RELEASE_WINDOW_DAYS,
         )
 
     if is_baseline:
         state.baseline_completed_at = now
-        db.commit()
-    else:
-        db.commit()
 
     state.consecutive_failures = 0
     state.last_polled_at = now
@@ -295,9 +248,22 @@ def poll_artist(
 
 def run_poll() -> dict[str, int]:
     ensure_schema()
+    if _poll_source() != "apple":
+        logger.error("RELEASE_POLL_SOURCE=%s is not supported; use apple", _poll_source())
+        return {"artists_polled": 0, "new_releases": 0, "alerts_created": 0, "errors": 1}
+    if not _apple_music_configured():
+        logger.error(
+            "APPLE_MUSIC_TEAM_ID, APPLE_MUSIC_KEY_ID, and APPLE_MUSIC_PRIVATE_KEY_PATH "
+            "must be set"
+        )
+        return {"artists_polled": 0, "new_releases": 0, "alerts_created": 0, "errors": 1}
+    try:
+        mint_developer_token()
+    except Exception as exc:
+        logger.error("Apple Music developer token failed: %s", exc)
+        return {"artists_polled": 0, "new_releases": 0, "alerts_created": 0, "errors": 1}
+
     db = SessionLocal()
-    spotify = spotify_service
-    apple = AppleMusicCatalog()
     stats = {
         "artists_polled": 0,
         "new_releases": 0,
@@ -309,14 +275,14 @@ def run_poll() -> dict[str, int]:
         if not artists:
             logger.info("No artists to poll")
             return stats
-        for index, (spotify_artist_id, artist_name) in enumerate(artists):
+        for index, (apple_artist_id, artist_name) in enumerate(artists):
             if index > 0 and RELEASE_POLL_ARTIST_DELAY_SEC > 0:
                 time.sleep(RELEASE_POLL_ARTIST_DELAY_SEC)
             try:
-                new_r, new_a, spotify_failed = poll_artist(
-                    db, spotify, apple, spotify_artist_id, artist_name
+                new_r, new_a, failed = poll_artist(
+                    db, apple_artist_id, artist_name
                 )
-                if spotify_failed:
+                if failed:
                     stats["errors"] += 1
                 else:
                     stats["artists_polled"] += 1
@@ -324,7 +290,7 @@ def run_poll() -> dict[str, int]:
                 stats["alerts_created"] += new_a
             except Exception as exc:
                 stats["errors"] += 1
-                logger.exception("Poll failed for %s: %s", spotify_artist_id, exc)
+                logger.exception("Poll failed for %s: %s", apple_artist_id, exc)
                 db.rollback()
     finally:
         db.close()

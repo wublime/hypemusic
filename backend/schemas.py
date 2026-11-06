@@ -172,7 +172,7 @@ class AlbumStatsOut(BaseModel):
 
 
 class AlbumDetailOut(BaseModel):
-    """Full album page: Spotify metadata + tracklist + TapIn review stats."""
+    """Full album page: catalog metadata + tracklist + TapIn review stats."""
 
     name: str
     artist: str
@@ -180,6 +180,10 @@ class AlbumDetailOut(BaseModel):
     spotify_id: str
     image_url: Optional[str] = None
     artist_spotify_id: Optional[str] = None
+    apple_music_album_id: Optional[str] = None
+    apple_music_url: Optional[str] = None
+    spotify_album_id: Optional[str] = None
+    spotify_url: Optional[str] = None
     tracks: list[AlbumTrackOut] = []
     stats: AlbumStatsOut
 
@@ -222,7 +226,10 @@ class ArtistPreferenceIn(BaseModel):
 
 
 class FavoriteArtistOut(BaseModel):
+    """``spotify_id`` carries the catalog artist id (Apple Music) for iOS compatibility."""
+
     spotify_id: str
+    apple_music_artist_id: Optional[str] = None
     name: str
     image_url: Optional[str] = None
 
@@ -286,6 +293,8 @@ ReviewKind = Literal["album", "song"]
 
 class ReviewCreateIn(BaseModel):
     review_kind: ReviewKind = "album"
+    apple_music_album_id: str = Field(default="", max_length=128)
+    apple_music_track_id: Optional[str] = Field(default=None, max_length=128)
     spotify_album_id: str = Field(default="", max_length=128)
     spotify_track_id: Optional[str] = Field(default=None, max_length=128)
     album_title: str = Field(min_length=1, max_length=512)
@@ -298,12 +307,24 @@ class ReviewCreateIn(BaseModel):
 
     @model_validator(mode="after")
     def validate_catalog_ids(self) -> "ReviewCreateIn":
+        album_id = (
+            self.apple_music_album_id.strip()
+            or self.spotify_album_id.strip()
+        )
+        track_id = (
+            (self.apple_music_track_id or "").strip()
+            or (self.spotify_track_id or "").strip()
+        )
         if self.review_kind == "album":
-            if not self.spotify_album_id.strip():
-                raise ValueError("spotify_album_id is required for album reviews")
+            if not album_id:
+                raise ValueError(
+                    "apple_music_album_id or spotify_album_id is required for album reviews"
+                )
         elif self.review_kind == "song":
-            if not (self.spotify_track_id or "").strip():
-                raise ValueError("spotify_track_id is required for song reviews")
+            if not track_id:
+                raise ValueError(
+                    "apple_music_track_id or spotify_track_id is required for song reviews"
+                )
         else:
             raise ValueError("review_kind must be album or song")
         return self
@@ -317,6 +338,8 @@ class ReviewOut(BaseModel):
     review_kind: ReviewKind = "album"
     spotify_album_id: str
     spotify_track_id: Optional[str] = None
+    apple_music_album_id: Optional[str] = None
+    apple_music_track_id: Optional[str] = None
     album_title: str
     parent_album_title: Optional[str] = None
     artist_name: str

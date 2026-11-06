@@ -360,7 +360,7 @@ struct ReviewCreateBody: Codable {
             spotify_album_id: albumId,
             spotify_track_id: song.spotify_id,
             album_title: song.name,
-            parent_album_title: song.album.isEmpty ? nil : song.album,
+            parent_album_title: song.shouldShowParentAlbumContext ? song.album : nil,
             artist_name: song.artist,
             image_url: song.image_url,
             release_date: song.release_date,
@@ -419,11 +419,19 @@ struct AlbumDetail: Codable, Equatable {
     let spotify_id: String
     let image_url: String?
     let artist_spotify_id: String?
+    let apple_music_album_id: String?
+    let apple_music_url: String?
+    let spotify_album_id: String?
+    let spotify_url: String?
     let tracks: [AlbumTrack]
     let stats: AlbumStats
 
     var releaseYear: String {
         String(release_date.prefix(4))
+    }
+
+    var catalogLinks: CatalogAlbumLinks {
+        CatalogAlbumLinks(detail: self)
     }
 }
 
@@ -539,6 +547,30 @@ struct Song: Codable, Identifiable, Equatable, Hashable {
 
     var releaseYear: String {
         String(release_date.prefix(4))
+    }
+
+    /// Whether UI should show a parent album (hide for singles and same-title releases).
+    var shouldShowParentAlbumContext: Bool {
+        let albumName = album.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !albumName.isEmpty else { return false }
+        let trackName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if albumName.caseInsensitiveCompare(trackName) == .orderedSame {
+            return false
+        }
+        let lower = albumName.lowercased()
+        if lower.hasSuffix("- single") || lower.hasSuffix("(single)") {
+            return false
+        }
+        if lower.contains(" single"), !lower.contains("album") {
+            return false
+        }
+        if lower.hasPrefix(trackName.lowercased()) {
+            let suffix = String(lower.dropFirst(trackName.count)).trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "-–—:·")))
+            if suffix.isEmpty || suffix == "single" {
+                return false
+            }
+        }
+        return true
     }
 }
 

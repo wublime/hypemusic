@@ -112,7 +112,17 @@ from schemas import (
     USERNAME_PATTERN,
     user_to_out,
 )
+import catalog_service
+from catalog_resolve import resolve_album_streaming_links
 from spotify_service import spotify_service
+
+
+def _spotify_catalog_enabled() -> bool:
+    return os.environ.get("SPOTIFY_CATALOG_ENABLED", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
 from spotify_user import (
     fetch_currently_playing,
     fetch_recently_played,
@@ -1185,43 +1195,112 @@ def touch_presence(
     return {"ok": True}
 
 
-def _resolve_song_spotify_album_id(
+def _resolve_song_album_ids(
+    *,
+    apple_music_album_id: str | None,
+    apple_music_track_id: str | None,
     spotify_album_id: str | None,
     spotify_track_id: str | None,
-) -> str:
-    album_id = (spotify_album_id or "").strip()
-    if album_id:
-        return album_id
-    track_id = (spotify_track_id or "").strip()
-    if not track_id:
-        return ""
-    try:
-        track = spotify_service.get_track(track_id)
-    except HTTPException:
-        return ""
-    return str(track.get("spotify_album_id") or "").strip()
+) -> tuple[str, str | None, str | None, str | None]:
+    """Return (apple_album_id, apple_track_id, spotify_album_id, spotify_track_id)."""
+    apple_album = (apple_music_album_id or "").strip()
+    apple_track = (apple_music_track_id or "").strip() or None
+    spotify_album = (spotify_album_id or "").strip() or None
+    spotify_track = (spotify_track_id or "").strip() or None
+
+    if apple_track and not apple_album:
+        try:
+            song = catalog_service.get_song(apple_track)
+            apple_album = (song.get("spotify_album_id") or "").strip()
+        except Exception:
+            pass
+
+    if spotify_track and not spotify_album and _spotify_catalog_enabled():
+        try:
+            track = spotify_service.get_track(spotify_track)
+            spotify_album = str(track.get("spotify_album_id") or "").strip() or None
+        except HTTPException:
+            pass
+
+    if not apple_album and spotify_album:
+        apple_album = spotify_album
+    if not spotify_album and apple_album:
+        spotify_album = apple_album
+
+    return apple_album, apple_track, spotify_album, spotify_track
+
+
+def _normalize_catalog_title(value: str | None) -> str:
+    return (value or "").strip().casefold()
+
+
+def _is_likely_single_parent_album(*, parent_title: str, song_title: str | None) -> bool:
+    """Heuristics when catalog album metadata is unavailable."""
+    parent_norm = _normalize_catalog_title(parent_title)
+    if not parent_norm:
+        return True
+    song_norm = _normalize_catalog_title(song_title)
+    if song_norm and parent_norm == song_norm:
+        return True
+    if song_norm and parent_norm.startswith(song_norm):
+        suffix = parent_norm[len(song_norm) :].lstrip(" -–—:·")
+        if suffix in ("", "single", "- single"):
+            return True
+    if parent_norm.endswith(" - single") or parent_norm.endswith("(single)"):
+        return True
+    if " single" in parent_norm and "album" not in parent_norm:
+        return True
+    return False
 
 
 @lru_cache(maxsize=256)
-def _cached_album_track_count(album_id: str) -> int:
-    return spotify_service.get_album_track_count(album_id)
+def _cached_album_release_info(catalog_album_id: str) -> tuple[int, str]:
+    """Return (track_count, album_type) for a catalog album id."""
+    cid = (catalog_album_id or "").strip()
+    if not cid:
+        return 0, "album"
+    try:
+        album = catalog_service.get_album(cid)
+        count = len(album.get("tracks") or [])
+        album_type = (album.get("album_type") or "album").strip().lower()
+        return count, album_type
+    except Exception:
+        if _spotify_catalog_enabled():
+            try:
+                count = spotify_service.get_album_track_count(cid)
+                detail = spotify_service.get_album(cid)
+                album_type = (detail.get("album_type") or "album").strip().lower()
+                return count, album_type
+            except HTTPException:
+                return 0, "album"
+        return 0, "album"
 
 
 def _parent_album_title_for_song_review(
     *,
     parent_title: str | None,
-    spotify_album_id: str | None,
-    spotify_track_id: str | None,
+    catalog_album_id: str | None,
+    catalog_track_id: str | None,
+    song_title: str | None = None,
 ) -> str | None:
-    """Omit parent album on singles (albums with only one track)."""
+    """Omit parent album for singles (catalog type, one track, or title heuristics)."""
     parent = (parent_title or "").strip() or None
     if not parent:
         return None
-    album_id = _resolve_song_spotify_album_id(spotify_album_id, spotify_track_id)
+    if _is_likely_single_parent_album(parent_title=parent, song_title=song_title):
+        return None
+    album_id = (catalog_album_id or "").strip()
+    if not album_id and catalog_track_id:
+        try:
+            song = catalog_service.get_song(catalog_track_id.strip())
+            album_id = (song.get("spotify_album_id") or "").strip()
+        except Exception:
+            return parent
     if not album_id:
         return parent
     try:
-        if _cached_album_track_count(album_id) <= 1:
+        track_count, album_type = _cached_album_release_info(album_id)
+        if album_type == "single" or track_count <= 1:
             return None
     except HTTPException:
         return parent
@@ -1240,19 +1319,27 @@ def _review_to_out(
     kind = review.review_kind if review.review_kind in ("album", "song") else "album"
     parent_album = review.parent_album_title
     if kind == "song":
+        catalog_album = review.apple_music_album_id or review.spotify_album_id
+        catalog_track = review.apple_music_track_id or review.spotify_track_id
         parent_album = _parent_album_title_for_song_review(
             parent_title=parent_album,
-            spotify_album_id=review.spotify_album_id,
-            spotify_track_id=review.spotify_track_id,
+            catalog_album_id=catalog_album,
+            catalog_track_id=catalog_track,
+            song_title=review.album_title,
         )
+    display_album_id = (
+        review.apple_music_album_id or review.spotify_album_id or ""
+    )
     return ReviewOut(
         id=review.id,
         user_id=review.user_id,
         username=username,
         avatar_url=avatar_url,
         review_kind=kind,
-        spotify_album_id=review.spotify_album_id or "",
-        spotify_track_id=review.spotify_track_id,
+        spotify_album_id=display_album_id,
+        spotify_track_id=review.spotify_track_id or review.apple_music_track_id,
+        apple_music_album_id=review.apple_music_album_id,
+        apple_music_track_id=review.apple_music_track_id,
         album_title=review.album_title,
         parent_album_title=parent_album,
         artist_name=review.artist_name,
@@ -1317,18 +1404,25 @@ def create_review(
 
     image_url = (body.image_url or "").strip() or None
     if body.review_kind == "song":
-        track_id = (body.spotify_track_id or "").strip()
-        album_id = _resolve_song_spotify_album_id(body.spotify_album_id, track_id)
+        apple_album, apple_track, spotify_album, spotify_track = _resolve_song_album_ids(
+            apple_music_album_id=body.apple_music_album_id,
+            apple_music_track_id=body.apple_music_track_id,
+            spotify_album_id=body.spotify_album_id,
+            spotify_track_id=body.spotify_track_id,
+        )
         parent_album = _parent_album_title_for_song_review(
             parent_title=body.parent_album_title,
-            spotify_album_id=album_id,
-            spotify_track_id=track_id,
+            catalog_album_id=apple_album,
+            catalog_track_id=apple_track or spotify_track,
+            song_title=body.album_title,
         )
         row = Review(
             user_id=current_user.id,
             review_kind="song",
-            spotify_album_id=album_id,
-            spotify_track_id=track_id,
+            apple_music_album_id=apple_album or None,
+            apple_music_track_id=apple_track,
+            spotify_album_id=spotify_album,
+            spotify_track_id=spotify_track,
             album_title=body.album_title.strip(),
             parent_album_title=parent_album,
             artist_name=body.artist_name.strip(),
@@ -1338,10 +1432,16 @@ def create_review(
             body=text,
         )
     else:
+        apple_album = (
+            body.apple_music_album_id.strip() or body.spotify_album_id.strip()
+        )
+        spotify_album = body.spotify_album_id.strip() or apple_album or None
         row = Review(
             user_id=current_user.id,
             review_kind="album",
-            spotify_album_id=body.spotify_album_id.strip(),
+            apple_music_album_id=apple_album or None,
+            apple_music_track_id=None,
+            spotify_album_id=spotify_album,
             spotify_track_id=None,
             album_title=body.album_title.strip(),
             parent_album_title=None,
@@ -1488,10 +1588,15 @@ def delete_review_comment_endpoint(
 # ---------------------------------------------------------------------------
 
 
-def _album_review_stats(db: Session, spotify_album_id: str) -> AlbumStatsOut:
+def _album_review_stats(db: Session, catalog_album_id: str) -> AlbumStatsOut:
+    cid = (catalog_album_id or "").strip()
+    if not cid:
+        return AlbumStatsOut(average_score=None, review_count=0)
     avg_score, review_count = db.execute(
-        select(func.avg(Review.score), func.count())
-        .where(Review.spotify_album_id == spotify_album_id)
+        select(func.avg(Review.score), func.count()).where(
+            (Review.apple_music_album_id == cid)
+            | (Review.spotify_album_id == cid)
+        )
     ).one()
     count = int(review_count or 0)
     average: float | None = None
@@ -1501,38 +1606,21 @@ def _album_review_stats(db: Session, spotify_album_id: str) -> AlbumStatsOut:
 
 
 def _batch_album_review_stats(
-    db: Session, spotify_album_ids: list[str]
+    db: Session, catalog_album_ids: list[str]
 ) -> dict[str, AlbumStatsOut]:
-    if not spotify_album_ids:
+    ids = [i.strip() for i in catalog_album_ids if i and i.strip()]
+    if not ids:
         return {}
-    rows = db.execute(
-        select(
-            Review.spotify_album_id,
-            func.avg(Review.score),
-            func.count(),
-        )
-        .where(Review.spotify_album_id.in_(spotify_album_ids))
-        .group_by(Review.spotify_album_id)
-    ).all()
-    out: dict[str, AlbumStatsOut] = {}
-    for album_id, avg_score, review_count in rows:
-        count = int(review_count or 0)
-        average: float | None = None
-        if count > 0 and avg_score is not None:
-            average = round(float(avg_score), 1)
-        out[str(album_id)] = AlbumStatsOut(average_score=average, review_count=count)
-    for aid in spotify_album_ids:
-        out.setdefault(aid, AlbumStatsOut(average_score=None, review_count=0))
-    return out
+    return {cid: _album_review_stats(db, cid) for cid in ids}
 
 
 def _artist_preference_flags(
-    db: Session, user_id: uuid.UUID | None, spotify_artist_id: str
+    db: Session, user_id: uuid.UUID | None, apple_music_artist_id: str
 ) -> tuple[bool, bool]:
     if user_id is None:
         return False, False
     row = db.get(
-        UserArtistPreference, (user_id, spotify_artist_id)
+        UserArtistPreference, (user_id, apple_music_artist_id)
     )
     if not row:
         return False, False
@@ -1542,19 +1630,21 @@ def _artist_preference_flags(
 def _upsert_artist_preference(
     db: Session,
     user: User,
-    spotify_artist_id: str,
+    apple_music_artist_id: str,
     *,
     name: str,
     image_url: str | None,
     notify_on_release: bool | None = None,
     is_favorite: bool | None = None,
+    spotify_artist_id: str | None = None,
 ) -> UserArtistPreference:
-    row = db.get(UserArtistPreference, (user.id, spotify_artist_id))
+    row = db.get(UserArtistPreference, (user.id, apple_music_artist_id))
     if row is None:
         now = datetime.now(timezone.utc)
         row = UserArtistPreference(
             user_id=user.id,
-            spotify_artist_id=spotify_artist_id,
+            apple_music_artist_id=apple_music_artist_id,
+            spotify_artist_id=(spotify_artist_id or "").strip() or None,
             artist_name=name.strip() or "Unknown",
             image_url=image_url,
             notify_on_release=bool(notify_on_release),
@@ -1567,6 +1657,8 @@ def _upsert_artist_preference(
             row.artist_name = name.strip()
         if image_url is not None:
             row.image_url = image_url
+        if spotify_artist_id and not row.spotify_artist_id:
+            row.spotify_artist_id = spotify_artist_id.strip()
         if notify_on_release is not None:
             if notify_on_release and not row.notify_on_release:
                 row.release_alert_baseline_at = datetime.now(timezone.utc)
@@ -1586,12 +1678,12 @@ def _upsert_artist_preference(
 def _clear_artist_preference_flag(
     db: Session,
     user: User,
-    spotify_artist_id: str,
+    apple_music_artist_id: str,
     *,
     notify_on_release: bool | None = None,
     is_favorite: bool | None = None,
 ) -> None:
-    row = db.get(UserArtistPreference, (user.id, spotify_artist_id))
+    row = db.get(UserArtistPreference, (user.id, apple_music_artist_id))
     if row is None:
         return
     if notify_on_release is not None:
@@ -1603,18 +1695,46 @@ def _clear_artist_preference_flag(
     db.commit()
 
 
-@app.get("/api/albums/{spotify_id}", response_model=AlbumDetailOut)
-def get_album_detail(spotify_id: str, db: Session = Depends(get_db)):
-    """Spotify album + tracklist and TapIn review stats for the detail sheet."""
-    album = spotify_service.get_album(spotify_id)
+@app.get("/api/albums/{catalog_album_id}", response_model=AlbumDetailOut)
+def get_album_detail(catalog_album_id: str, db: Session = Depends(get_db)):
+    """Apple Music album + tracklist and TapIn review stats for the detail sheet."""
+    try:
+        album = catalog_service.get_album(catalog_album_id.strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Catalog lookup failed: {exc}") from exc
+    links = resolve_album_streaming_links(
+        apple_music_album_id=album["spotify_id"],
+        title=album["name"],
+        artist=album["artist"],
+        release_date=album.get("release_date"),
+        upc=album.get("upc"),
+        apple_music_url=album.get("url"),
+    )
     stats = _album_review_stats(db, album["spotify_id"])
-    return AlbumDetailOut(**album, stats=stats)
+    return AlbumDetailOut(**album, stats=stats, **links)
 
 
-@app.get("/api/tracks/{spotify_id}", response_model=SongOut)
-def get_track_detail(spotify_id: str):
-    """Spotify track metadata for the song detail / review flow."""
-    return spotify_service.get_track(spotify_id)
+@app.get("/api/tracks/{catalog_track_id}", response_model=SongOut)
+def get_track_detail(catalog_track_id: str):
+    """Catalog track metadata for the song detail / review flow."""
+    tid = catalog_track_id.strip()
+    if _spotify_catalog_enabled():
+        try:
+            return spotify_service.get_track(tid)
+        except HTTPException:
+            pass
+    try:
+        return catalog_service.get_song(tid)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Catalog lookup failed: {exc}") from exc
 
 
 @app.get("/api/catalog/track-preview", response_model=TrackPreviewOut)
@@ -1629,50 +1749,80 @@ def track_preview(music_source: str, track_id: str):
 
 @app.get("/api/search/albums", response_model=list[AlbumOut])
 def search_albums(query: str):
-    """Proxy Spotify's /v1/search?type=album behind our own server.
+    """Apple Music catalog album search (``spotify_id`` field holds Apple album id)."""
+    if _spotify_catalog_enabled():
+        from catalog_album_dedupe import dedupe_album_variants, filter_full_albums_only
 
-    Keeping this server-side means: (a) the client never sees Spotify
-    credentials, (b) we can layer rate limiting/caching later without an
-    iOS release, and (c) we can mix Spotify results with our own DB.
-    """
-    return spotify_service.search_albums(query)
+        rows = spotify_service.search_albums(query, limit=25)
+        rows = filter_full_albums_only(rows)
+        return dedupe_album_variants(rows)[:10]
+    return catalog_service.search_albums(query)
 
 
 @app.get("/api/search/artists", response_model=list[ArtistOut])
 def search_artists(query: str):
-    """Proxy Spotify's /v1/search?type=artist."""
-    return spotify_service.search_artists(query)
+    """Apple Music catalog artist search."""
+    if _spotify_catalog_enabled():
+        return spotify_service.search_artists(query)
+    return catalog_service.search_artists(query)
 
 
-@app.get("/api/artists/{spotify_id}", response_model=ArtistDetailOut)
+@app.get("/api/artists/{catalog_artist_id}", response_model=ArtistDetailOut)
 def get_artist_detail(
-    spotify_id: str,
+    catalog_artist_id: str,
     db: Session = Depends(get_db),
     viewer: User | None = Depends(get_optional_current_user),
 ):
-    """Spotify artist metadata, popular albums with TapIn scores."""
-    artist = spotify_service.get_artist(spotify_id)
-    albums_raw = spotify_service.get_artist_popular_albums(spotify_id)
-    album_ids = [a["spotify_id"] for a in albums_raw if a.get("spotify_id")]
+    """Apple Music artist metadata, albums with TapIn scores."""
+    aid = catalog_artist_id.strip()
+    try:
+        artist = catalog_service.get_artist(aid)
+        albums_raw = catalog_service.list_artist_albums(aid)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Catalog lookup failed: {exc}") from exc
+
+    album_cards = [
+        {
+            "name": a.get("name", ""),
+            "artist": a.get("artist") or artist["name"],
+            "release_date": a.get("release_date", ""),
+            "spotify_id": a.get("apple_music_album_id", ""),
+            "image_url": a.get("image_url") or a.get("artwork_url"),
+        }
+        for a in albums_raw
+        if a.get("apple_music_album_id")
+    ]
+    album_cards.sort(key=lambda x: x.get("release_date", ""), reverse=True)
+    album_cards = album_cards[:12]
+    album_ids = [a["spotify_id"] for a in album_cards if a.get("spotify_id")]
     stats_map = _batch_album_review_stats(db, album_ids)
     popular_albums = [
         ArtistAlbumOut(**album, stats=stats_map.get(album["spotify_id"], AlbumStatsOut()))
-        for album in albums_raw
+        for album in album_cards
     ]
     is_following, is_favorite = _artist_preference_flags(
-        db, viewer.id if viewer else None, artist["spotify_id"]
+        db, viewer.id if viewer else None, artist["apple_music_artist_id"]
     )
     return ArtistDetailOut(
-        **artist,
+        name=artist["name"],
+        spotify_id=artist["apple_music_artist_id"],
+        image_url=artist.get("image_url"),
+        genres=artist.get("genres") or [],
+        follower_count=artist.get("follower_count"),
+        popularity=None,
         popular_albums=popular_albums,
         is_following=is_following,
         is_favorite=is_favorite,
     )
 
 
-@app.put("/api/artists/{spotify_id}/follow", status_code=204)
+@app.put("/api/artists/{catalog_artist_id}/follow", status_code=204)
 def follow_artist(
-    spotify_id: str,
+    catalog_artist_id: str,
     body: ArtistPreferenceIn,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -1680,30 +1830,30 @@ def follow_artist(
     _upsert_artist_preference(
         db,
         current_user,
-        spotify_id.strip(),
+        catalog_artist_id.strip(),
         name=body.name,
         image_url=body.image_url,
         notify_on_release=True,
     )
 
 
-@app.delete("/api/artists/{spotify_id}/follow", status_code=204)
+@app.delete("/api/artists/{catalog_artist_id}/follow", status_code=204)
 def unfollow_artist(
-    spotify_id: str,
+    catalog_artist_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     _clear_artist_preference_flag(
         db,
         current_user,
-        spotify_id.strip(),
+        catalog_artist_id.strip(),
         notify_on_release=False,
     )
 
 
-@app.put("/api/artists/{spotify_id}/favorite", status_code=204)
+@app.put("/api/artists/{catalog_artist_id}/favorite", status_code=204)
 def favorite_artist(
-    spotify_id: str,
+    catalog_artist_id: str,
     body: ArtistPreferenceIn,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -1711,23 +1861,23 @@ def favorite_artist(
     _upsert_artist_preference(
         db,
         current_user,
-        spotify_id.strip(),
+        catalog_artist_id.strip(),
         name=body.name,
         image_url=body.image_url,
         is_favorite=True,
     )
 
 
-@app.delete("/api/artists/{spotify_id}/favorite", status_code=204)
+@app.delete("/api/artists/{catalog_artist_id}/favorite", status_code=204)
 def unfavorite_artist(
-    spotify_id: str,
+    catalog_artist_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     _clear_artist_preference_flag(
         db,
         current_user,
-        spotify_id.strip(),
+        catalog_artist_id.strip(),
         is_favorite=False,
     )
 
@@ -1747,7 +1897,8 @@ def list_favorite_artists(
     ).scalars().all()
     return [
         FavoriteArtistOut(
-            spotify_id=r.spotify_artist_id,
+            spotify_id=r.apple_music_artist_id,
+            apple_music_artist_id=r.apple_music_artist_id,
             name=r.artist_name,
             image_url=r.image_url,
         )
@@ -1770,7 +1921,8 @@ def list_followed_artists(
     ).scalars().all()
     return [
         FavoriteArtistOut(
-            spotify_id=r.spotify_artist_id,
+            spotify_id=r.apple_music_artist_id,
+            apple_music_artist_id=r.apple_music_artist_id,
             name=r.artist_name,
             image_url=r.image_url,
         )
@@ -1792,6 +1944,7 @@ def _alert_to_out(row: Alert) -> AlertOut:
         actor_avatar_url=row.actor_avatar_url,
         review_id=row.review_id,
         comment_id=row.comment_id,
+        apple_music_artist_id=row.apple_music_artist_id,
         spotify_artist_id=row.spotify_artist_id,
         spotify_album_id=row.spotify_album_id,
         apple_music_album_id=row.apple_music_album_id,
@@ -1849,11 +2002,13 @@ def mark_my_alerts_read_all(
 
 @app.get("/api/search/songs", response_model=list[SongOut])
 def search_songs(query: str):
-    """Proxy Spotify's /v1/search?type=track.
+    """Catalog song search (``spotify_id`` field holds Apple song id)."""
+    if _spotify_catalog_enabled():
+        from catalog_album_dedupe import dedupe_song_variants
 
-    Exposed as "songs" because that's the user-facing term in the app.
-    """
-    return spotify_service.search_songs(query)
+        rows = spotify_service.search_songs(query, limit=25)
+        return dedupe_song_variants(rows)[:10]
+    return catalog_service.search_songs(query)
 
 
 if __name__ == "__main__":

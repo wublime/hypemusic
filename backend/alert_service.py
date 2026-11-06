@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from models import Alert, CatalogRelease, User, UserArtistPreference
+from models import Alert, CatalogRelease
 
 
 def list_alerts(
@@ -64,33 +64,52 @@ def mark_all_alerts_read(
     return len(rows)
 
 
+def _passes_release_baseline(
+    *,
+    release_date: date | None,
+    baseline: datetime,
+    window_days: int,
+) -> bool:
+    """Alert only if release is in window and on/after user subscription date."""
+    if release_date is None:
+        return False
+    today = datetime.now(timezone.utc).date()
+    if release_date > today:
+        return False
+    cutoff = today - timedelta(days=window_days)
+    if release_date < cutoff:
+        return False
+    return release_date >= baseline.date()
+
+
 def fan_out_release_alerts(
     db: Session,
     catalog: CatalogRelease,
     *,
     subscriber_user_ids: list[uuid.UUID],
     baseline_by_user: dict[uuid.UUID, datetime],
+    window_days: int = 14,
 ) -> int:
     """Create artist_release alerts for subscribers passing cutoff rules."""
     created = 0
     album_type_label = "single" if catalog.album_type == "single" else "album"
     title = f"New {album_type_label}"
     body = f"{catalog.artist_name} — {catalog.release_title}"
+    apple_album_id = catalog.apple_music_album_id
     for user_id in subscriber_user_ids:
         baseline = baseline_by_user.get(user_id)
         if baseline is not None:
-            passes_time = catalog.first_seen_at > baseline
-            passes_date = (
-                catalog.release_date is not None
-                and catalog.release_date >= baseline.date()
-            )
-            if not passes_time and not passes_date:
+            if not _passes_release_baseline(
+                release_date=catalog.release_date,
+                baseline=baseline,
+                window_days=window_days,
+            ):
                 continue
         existing = db.scalar(
             select(Alert).where(
                 Alert.user_id == user_id,
                 Alert.type == "artist_release",
-                Alert.spotify_album_id == catalog.spotify_album_id,
+                Alert.apple_music_album_id == apple_album_id,
             )
         )
         if existing is not None:
@@ -102,10 +121,11 @@ def fan_out_release_alerts(
                 title=title,
                 body=body,
                 artwork_url=catalog.artwork_url,
+                apple_music_artist_id=catalog.apple_music_artist_id,
+                apple_music_album_id=apple_album_id,
+                release_date=catalog.release_date,
                 spotify_artist_id=catalog.spotify_artist_id,
                 spotify_album_id=catalog.spotify_album_id,
-                apple_music_album_id=catalog.apple_music_album_id,
-                release_date=catalog.release_date,
                 spotify_url=catalog.spotify_url,
                 apple_music_url=catalog.apple_music_url,
             )
@@ -120,12 +140,16 @@ def create_social_like_alert(
     db: Session,
     *,
     review_owner_id: uuid.UUID,
-    actor: User,
+    actor,
     review_id: int,
     review_album_title: str,
     review_score: float,
     review_image_url: str | None,
 ) -> None:
+    from models import User
+
+    if not isinstance(actor, User):
+        raise TypeError("actor must be User")
     if actor.id == review_owner_id:
         return
     existing = db.scalar(
@@ -160,13 +184,17 @@ def create_social_comment_alert(
     db: Session,
     *,
     recipient_id: uuid.UUID,
-    actor: User,
+    actor,
     review_id: int,
     comment_id: int,
     review_album_title: str,
     comment_body: str,
     review_image_url: str | None,
 ) -> None:
+    from models import User
+
+    if not isinstance(actor, User):
+        raise TypeError("actor must be User")
     if actor.id == recipient_id:
         return
     handle = f"@{actor.username}" if actor.username else "@user"
