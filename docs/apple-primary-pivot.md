@@ -15,11 +15,93 @@ Baseline commit on `main` includes Spotify-first release polling and in-app aler
 
 ## Ops checklist (when deploying)
 
-- [ ] `python -m release_poll_worker` on a cron (e.g. every 30 minutes).
-- [ ] `APPLE_MUSIC_*` secrets on the host (`.p8` not in git).
-- [ ] Postgres backup before PK / dedupe index migrations.
-- [ ] Spotify Developer Dashboard allowlist for beta testers (OAuth cap).
+- [ ] `APPLE_MUSIC_*` secrets on the host (`.p8` not in git; path relative to `backend/` when running uvicorn/worker).
+- [ ] `RELEASE_POLL_SOURCE=apple` and `RELEASE_POLL_ENABLED=1` in production `.env`.
+- [ ] Cron (or systemd timer) runs `python -m release_poll_worker` every **30 minutes**.
+- [ ] Postgres backup before PK / dedupe index migrations (one-time).
+- [ ] Spotify Developer Dashboard allowlist for beta testers (OAuth cap for feed).
+- [ ] `SPOTIFY_CATALOG_ENABLED=0` so search/artist APIs use Apple only.
+
+### Cron example
+
+From the machine that can reach Postgres and Apple’s API:
+
+```bash
+# crontab -e
+*/30 * * * * cd /path/to/work/backend && set -a && source .env && set +a && .venv/bin/python -m release_poll_worker >> /var/log/tapin-release-poll.log 2>&1
+```
+
+Manual run (local or staging):
+
+```bash
+cd backend && source .venv/bin/activate
+set -a; source .env; set +a
+python -m release_poll_worker
+```
+
+Expected log line when healthy:
+
+```text
+Poll complete: artists=N new_releases=0 alerts=0 errors=0
+```
+
+(`new_releases` / `alerts` are often 0 after the first baseline poll per artist.)
+
+## End-to-end test (release alerts)
+
+1. **Backend** — uvicorn running with valid `APPLE_MUSIC_*` and `DATABASE_URL`.
+2. **iOS** — sign in, open an artist (Apple catalog id), tap **Follow** (release alerts).
+3. **Verify DB** — `user_artist_preferences` has `notify_on_release = true` and a real `apple_music_artist_id` (not a 22-char Spotify placeholder).
+4. **Run worker once** — `python -m release_poll_worker`. First run per artist sets **baseline** (no alerts for existing catalog).
+5. **Simulate a new drop** (staging only) — temporarily delete that artist’s row in `artist_poll_states` and one recent `catalog_releases` row, or follow a smaller artist about to release; run the worker again within `RELEASE_WINDOW_DAYS`.
+6. **App** — Alerts tab → **Drops** should show `artist_release` with artwork and title.
+
+If step 4 logs `No artists to poll`, no one has `notify_on_release` follows in that database.
 
 ## Env reference
 
-See [`backend/.env.example`](../backend/.env.example) for `RELEASE_POLL_*` and `APPLE_MUSIC_STOREFRONT`.
+See [`backend/.env.example`](../backend/.env.example) for `RELEASE_POLL_*`, `RELEASE_POLL_SOURCE=apple`, `SPOTIFY_CATALOG_ENABLED`, and `APPLE_MUSIC_STOREFRONT`.
+
+| Variable | Typical prod value |
+|----------|-------------------|
+| `RELEASE_POLL_SOURCE` | `apple` |
+| `RELEASE_POLL_ENABLED` | `1` |
+| `RELEASE_WINDOW_DAYS` | `14` |
+| `SPOTIFY_CATALOG_ENABLED` | `0` |
+| `SPOTIFY_ENRICHMENT_ENABLED` | `1` (optional Spotify links on alerts) |
+
+## Legacy DB migration
+
+Only if upgrading an old database with Spotify-keyed follows:
+
+```bash
+cd backend && source .venv/bin/activate
+python -m scripts.backfill_apple_artist_ids
+```
+
+New follows created in the app already store Apple artist ids; skip backfill on fresh installs.
+
+## Release poll behavior (aligned with UI)
+
+The worker uses the same discography pipeline as the artist page:
+
+- **Full albums only** — singles excluded from polling.
+- **Deduped** — one row per artist + title (explicit preferred over clean).
+- **Baseline** — first poll per artist records existing releases without alerting.
+
+## DROPPING SOON carousel
+
+`GET /releases` (auth optional):
+
+- **Signed in + follows** — upcoming full albums for artists the user follows (`notify_on_release`), using Apple `releaseDate` (including expected prerelease dates) within `UPCOMING_RELEASE_WINDOW_DAYS` (default 21). Stale followed artists are synced from Apple on demand (capped).
+- **No follows / signed out** — trending upcoming from a seed list of popular Apple artists (`UPCOMING_TRENDING_LIMIT`, default 8).
+- **Last resort** — curated `releases` table if Apple/catalog has nothing in-window.
+
+Alerts still fire only for releases dated **today or earlier**; future dates feed the carousel, not push alerts.
+
+### Test (Westside Gunn / any prerelease)
+
+1. Sign in as the test user and **Follow** the artist (release alerts).
+2. Open Home (or pull to refresh) so `GET /releases` runs with the session token.
+3. Backend syncs that artist’s Apple discography and returns albums with `releaseDate` from today through the window.
+4. Card badge uses on-device countdown from `release_date`.

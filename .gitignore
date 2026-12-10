@@ -6,8 +6,8 @@
 
 # Backend (repo root is /work)
 backend/.venv/
-backend/__pycache__/
-backend/*.py[cod]
+**/__pycache__/
+**/*.py[cod]
 
 # Secrets anywhere in the tree
 .env

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Lets a signed-in user suggest an upcoming album for the curated releases feed.
+/// Lets a signed-in user suggest an upcoming album (for curation / discovery).
 struct RequestDropSheet: View {
     @EnvironmentObject private var auth: AuthManager
     @Environment(\.dismiss) private var dismiss

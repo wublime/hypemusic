@@ -318,6 +318,7 @@ class SpotifyService:
         if images and isinstance(images[0], dict):
             image_url = images[0].get("url")
 
+        album_type = (payload.get("album_type") or "album").strip().lower()
         return {
             "name": payload.get("name", ""),
             "artist": artist,
@@ -325,6 +326,7 @@ class SpotifyService:
             "spotify_id": payload.get("id", spotify_id),
             "image_url": image_url,
             "artist_spotify_id": artist_spotify_id,
+            "album_type": album_type,
             "tracks": tracks,
         }
 
@@ -557,12 +559,14 @@ class SpotifyService:
         image_url = None
         if images and isinstance(images[0], dict):
             image_url = images[0].get("url")
+        album_type = (item.get("album_type") or "album").strip().lower()
         return {
             "name": item.get("name", ""),
             "artist": artist,
             "release_date": item.get("release_date", ""),
             "spotify_id": item.get("id", ""),
             "image_url": image_url,
+            "album_type": album_type,
         }
 
     @staticmethod
@@ -590,6 +594,7 @@ class SpotifyService:
         if album_images and isinstance(album_images[0], dict):
             image_url = album_images[0].get("url")
         album_id = album.get("id")
+        explicit = item.get("explicit") is True
         return {
             "name": item.get("name", ""),
             "artist": artist,
@@ -600,6 +605,7 @@ class SpotifyService:
             "image_url": image_url,
             "preview_url": item.get("preview_url"),
             "duration_ms": int(item.get("duration_ms") or 0),
+            "content_rating": "explicit" if explicit else None,
         }
 
 

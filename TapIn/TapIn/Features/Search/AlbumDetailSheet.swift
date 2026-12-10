@@ -50,6 +50,22 @@ struct AlbumDetailSheet: View {
         )
     }
 
+    private var catalogLinks: CatalogAlbumLinks {
+        if let detail = viewModel.detail {
+            return detail.catalogLinks
+        }
+        return CatalogAlbumLinks(
+            appleMusicAlbumId: album.spotify_id,
+            appleMusicURL: nil,
+            spotifyAlbumId: nil,
+            spotifyURL: nil
+        )
+    }
+
+    private var preferredMusicService: AppUser.FeedMusicService {
+        auth.currentUser?.preferredMusicService ?? .appleMusic
+    }
+
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
@@ -61,11 +77,11 @@ struct AlbumDetailSheet: View {
                         detailBody
                             .padding(.horizontal, 20)
                             .padding(.top, 20)
-                            .padding(.bottom, 100)
+                            .padding(.bottom, 148)
                     }
                 }
 
-                rateCTA
+                bottomActions
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -274,19 +290,43 @@ struct AlbumDetailSheet: View {
 
     // MARK: - CTA
 
-    private var rateCTA: some View {
-        Button {
-            showReviewSheet = true
-        } label: {
-            Text("Review this album")
-                .font(.system(size: 16, weight: .black))
-                .foregroundColor(.black)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(accent)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+    private var bottomActions: some View {
+        VStack(spacing: 10) {
+            if catalogLinks.canOpen(preferredService: preferredMusicService) {
+                Button {
+                    Task {
+                        await catalogLinks.open(preferredService: preferredMusicService)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.up.forward.square")
+                        Text(CatalogAlbumLinks.openButtonTitle(preferredService: preferredMusicService))
+                            .font(.system(size: 16, weight: .bold))
+                    }
+                    .foregroundColor(palette.primaryText(for: colorScheme))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .strokeBorder(palette.secondaryText(for: colorScheme).opacity(0.35), lineWidth: 1.5)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                showReviewSheet = true
+            } label: {
+                Text("Review this album")
+                    .font(.system(size: 16, weight: .black))
+                    .foregroundColor(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background(accent)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .padding(.horizontal, 20)
         .padding(.bottom, 12)
         .background(

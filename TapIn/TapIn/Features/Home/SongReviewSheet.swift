@@ -109,7 +109,7 @@ struct SongReviewSheet: View {
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(palette.secondaryText(for: colorScheme))
                     .lineLimit(1)
-                if !song.album.isEmpty {
+                if song.shouldShowParentAlbumContext {
                     Text("from \(song.album)")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.85))

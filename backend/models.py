@@ -34,8 +34,11 @@ class UserArtistPreference(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         primary_key=True,
     )
-    spotify_artist_id: Mapped[str] = mapped_column(
+    apple_music_artist_id: Mapped[str] = mapped_column(
         String(128), primary_key=True, index=True
+    )
+    spotify_artist_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True, index=True
     )
     artist_name: Mapped[str] = mapped_column(String(512), nullable=False)
     image_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -62,12 +65,12 @@ class UserArtistPreference(Base):
 
 
 class CatalogRelease(Base):
-    """Globally observed catalog release (dedupe key: spotify_album_id)."""
+    """Globally observed catalog release (dedupe key: apple_music_album_id)."""
 
     __tablename__ = "catalog_releases"
 
-    spotify_album_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    spotify_artist_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    apple_music_album_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    apple_music_artist_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     artist_name: Mapped[str] = mapped_column(String(512), nullable=False)
     release_title: Mapped[str] = mapped_column(String(512), nullable=False)
     release_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
@@ -75,7 +78,9 @@ class CatalogRelease(Base):
         String(32), nullable=False, server_default=text("'album'")
     )
     artwork_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    apple_music_album_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    upc: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    spotify_album_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
+    spotify_artist_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     spotify_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     apple_music_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     first_seen_at: Mapped[datetime] = mapped_column(
@@ -88,7 +93,7 @@ class ArtistPollState(Base):
 
     __tablename__ = "artist_poll_states"
 
-    spotify_artist_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    apple_music_artist_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     baseline_completed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -101,12 +106,12 @@ class ArtistPollState(Base):
 
 
 class ArtistCatalogLink(Base):
-    """Cached Spotify → Apple Music artist id mapping."""
+    """Cached Apple Music artist id with optional Spotify cross-link."""
 
     __tablename__ = "artist_catalog_links"
 
-    spotify_artist_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    apple_music_artist_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    apple_music_artist_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    spotify_artist_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
     resolved_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -147,16 +152,17 @@ class Alert(Base):
     comment_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("review_comments.id", ondelete="CASCADE"), nullable=True
     )
+    apple_music_artist_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    apple_music_album_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     spotify_artist_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     spotify_album_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
-    apple_music_album_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     release_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     spotify_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     apple_music_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class Review(Base):
-    """User-written album or song review keyed by Spotify catalog ids."""
+    """User-written album or song review keyed by catalog ids."""
 
     __tablename__ = "reviews"
 
@@ -170,7 +176,13 @@ class Review(Base):
     review_kind: Mapped[str] = mapped_column(
         String(16), nullable=False, server_default=text("'album'"), index=True
     )
-    spotify_album_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    apple_music_album_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True, index=True
+    )
+    apple_music_track_id: Mapped[Optional[str]] = mapped_column(
+        String(128), nullable=True, index=True
+    )
+    spotify_album_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
     spotify_track_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, index=True)
     album_title: Mapped[str] = mapped_column(String(512), nullable=False)
     parent_album_title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
