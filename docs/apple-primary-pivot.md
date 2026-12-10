@@ -15,12 +15,16 @@ Baseline commit on `main` includes Spotify-first release polling and in-app aler
 
 ## Ops checklist (when deploying)
 
-- [ ] `APPLE_MUSIC_*` secrets on the host (`.p8` not in git; path relative to `backend/` when running uvicorn/worker).
-- [ ] `RELEASE_POLL_SOURCE=apple` and `RELEASE_POLL_ENABLED=1` in production `.env`.
-- [ ] Cron (or systemd timer) runs `python -m release_poll_worker` every **30 minutes**.
+Full Railway walkthrough (account, variables, volume, iOS `APIBaseURL`): [`railway-deploy.md`](./railway-deploy.md).
+
+- [ ] `APPLE_MUSIC_*` secrets on the host — prefer `APPLE_MUSIC_PRIVATE_KEY` (PEM in env) on Railway; local may use `.p8` via `APPLE_MUSIC_PRIVATE_KEY_PATH` (never commit the key).
+- [ ] `RELEASE_POLL_SOURCE=apple` and `RELEASE_POLL_ENABLED=1` in production env.
+- [ ] Cron (Railway Cron service or systemd) runs `python -m release_poll_worker` every **30 minutes**.
+- [ ] Avatar volume: `UPLOADS_DIR` on durable storage (Railway Volume at `/data/uploads`).
 - [ ] Postgres backup before PK / dedupe index migrations (one-time).
 - [ ] Spotify Developer Dashboard allowlist for beta testers (OAuth cap for feed).
 - [ ] `SPOTIFY_CATALOG_ENABLED=0` so search/artist APIs use Apple only.
+- [ ] `DEV_AUTH_ENABLED=0` (or unset) in production.
 
 ### Cron example
 

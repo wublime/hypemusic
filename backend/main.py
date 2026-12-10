@@ -671,7 +671,17 @@ def _feed_row(
 
 
 BACKEND_DIR = Path(__file__).resolve().parent
-UPLOADS_DIR = BACKEND_DIR / "uploads"
+
+
+def _resolve_uploads_dir() -> Path:
+    """Avatar files need durable storage (Railway Volume). Override with UPLOADS_DIR."""
+    raw = (os.environ.get("UPLOADS_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    return BACKEND_DIR / "uploads"
+
+
+UPLOADS_DIR = _resolve_uploads_dir()
 AVATARS_DIR = UPLOADS_DIR / "avatars"
 MAX_AVATAR_BYTES = 5 * 1024 * 1024
 ALLOWED_AVATAR_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
@@ -709,6 +719,12 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 _ensure_avatar_dirs()
 app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    """Liveness probe for Railway / load balancers."""
+    return {"status": "ok"}
 
 
 def _release_to_api_dict(r: Release) -> dict:
@@ -2058,4 +2074,5 @@ def search_songs(query: str):
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run(app, host="0.0.0.0", port=port)
