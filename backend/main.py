@@ -14,9 +14,12 @@ from functools import lru_cache
 from datetime import datetime, timezone
 from typing import Any
 
+import upcoming_releases
+
 import httpx
 import uvicorn
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -717,13 +720,45 @@ def _release_to_api_dict(r: Release) -> dict:
         "release_date": r.release_date.isoformat() if r.release_date else None,
         "status": r.status,
         "countdown": r.countdown,
+        "apple_music_album_id": None,
+        "apple_music_url": None,
+        "spotify_album_id": None,
+        "spotify_url": None,
     }
 
 
 @app.get("/releases")
-def get_releases(db: Session = Depends(get_db)):
-    rows = db.scalars(select(Release).order_by(Release.id)).all()
-    return [_release_to_api_dict(r) for r in rows]
+def get_releases(
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
+):
+    """DROPPING SOON carousel.
+
+    Signed-in users with artist follows see upcoming full albums (Apple
+    ``releaseDate``, including expected prerelease dates) for those artists.
+    Signed-out users, or signed-in users with no follows, see a trending
+    upcoming list (seed popular artists). Last resort: curated ``releases``.
+    """
+    payload: list[dict] = []
+    if current_user is not None:
+        followed = upcoming_releases.followed_artists(db, current_user.id)
+        if followed:
+            payload = upcoming_releases.list_upcoming_for_user(db, current_user.id)
+
+    if not payload:
+        payload = upcoming_releases.list_trending_upcoming(db)
+
+    if not payload:
+        rows = db.scalars(select(Release).order_by(Release.id)).all()
+        payload = [_release_to_api_dict(r) for r in rows]
+
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
 
 
 @app.post("/releases/drop-requests", response_model=DropRequestCreatedOut)

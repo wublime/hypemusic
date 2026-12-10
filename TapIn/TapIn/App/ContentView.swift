@@ -65,7 +65,9 @@ struct ContentView: View {
                 )
             }
             .task {
-                async let releases: Void = networkManager.fetchReleases()
+                async let releases: Void = networkManager.fetchReleases(
+                    accessToken: auth.accessToken
+                )
                 async let reviews: Void = networkManager.fetchAllReviewFeeds(
                     accessToken: auth.accessToken
                 )

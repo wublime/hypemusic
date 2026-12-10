@@ -88,3 +88,20 @@ The worker uses the same discography pipeline as the artist page:
 - **Full albums only** — singles excluded from polling.
 - **Deduped** — one row per artist + title (explicit preferred over clean).
 - **Baseline** — first poll per artist records existing releases without alerting.
+
+## DROPPING SOON carousel
+
+`GET /releases` (auth optional):
+
+- **Signed in + follows** — upcoming full albums for artists the user follows (`notify_on_release`), using Apple `releaseDate` (including expected prerelease dates) within `UPCOMING_RELEASE_WINDOW_DAYS` (default 21). Stale followed artists are synced from Apple on demand (capped).
+- **No follows / signed out** — trending upcoming from a seed list of popular Apple artists (`UPCOMING_TRENDING_LIMIT`, default 8).
+- **Last resort** — curated `releases` table if Apple/catalog has nothing in-window.
+
+Alerts still fire only for releases dated **today or earlier**; future dates feed the carousel, not push alerts.
+
+### Test (Westside Gunn / any prerelease)
+
+1. Sign in as the test user and **Follow** the artist (release alerts).
+2. Open Home (or pull to refresh) so `GET /releases` runs with the session token.
+3. Backend syncs that artist’s Apple discography and returns albums with `releaseDate` from today through the window.
+4. Card badge uses on-device countdown from `release_date`.

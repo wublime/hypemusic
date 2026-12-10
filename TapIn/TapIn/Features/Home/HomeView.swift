@@ -55,15 +55,23 @@ struct HomeView: View {
         }
         .animation(.easeInOut(duration: 0.15), value: pinReviewsHeader)
         .refreshable {
-            async let releases: Void = networkManager.fetchReleases()
+            async let releases: Void = networkManager.fetchReleases(
+                accessToken: auth.accessToken
+            )
             async let reviews: Void = networkManager.fetchAllReviewFeeds(
                 accessToken: auth.accessToken
             )
             _ = await (releases, reviews)
         }
-        .task {
+        .task(id: auth.accessToken) {
+            await networkManager.fetchReleases(accessToken: auth.accessToken)
             if networkManager.discoveryReviews.isEmpty && networkManager.friendsReviews.isEmpty {
                 await networkManager.fetchAllReviewFeeds(accessToken: auth.accessToken)
+            }
+        }
+        .onAppear {
+            Task {
+                await networkManager.fetchReleases(accessToken: auth.accessToken)
             }
         }
         .onChange(of: discoveryFriendsMode) { _, mode in
@@ -107,10 +115,15 @@ struct HomeView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
-                    if networkManager.releases.isEmpty {
+                    if networkManager.isLoadingReleases && networkManager.releases.isEmpty {
                         ProgressView()
                             .tint(palette.accent)
                             .frame(width: 150, height: 200)
+                    } else if networkManager.releases.isEmpty {
+                        Text("No upcoming drops right now. Pull to refresh.")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(palette.secondaryText(for: colorScheme))
+                            .frame(width: 220, height: 200, alignment: .leading)
                     } else {
                         ForEach(networkManager.releases) { release in
                             ReleaseCard(
@@ -118,7 +131,9 @@ struct HomeView: View {
                                 artist: release.artist,
                                 hypeCount: release.hype_count,
                                 artworkURL: release.artwork_url,
-                                releaseDateYYYYMMDD: release.release_date
+                                releaseDateYYYYMMDD: release.release_date,
+                                catalogLinks: release.catalogLinks,
+                                preferredService: auth.currentUser?.preferredMusicService
                             )
                         }
                     }

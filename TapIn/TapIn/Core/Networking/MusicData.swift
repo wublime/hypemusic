@@ -64,7 +64,11 @@ enum APIConfig {
 
 /// Matches `/releases` JSON keys (aligned with Postgres column names).
 struct ReleaseResponse: Codable, Identifiable {
-    var id: String { "\(title)-\(artist)-\(release_date ?? "")" }
+    var id: String {
+        apple_music_album_id
+            ?? spotify_album_id
+            ?? "\(title)-\(artist)-\(release_date ?? "")"
+    }
     let title: String
     let artist: String
     let artwork_url: String
@@ -73,6 +77,19 @@ struct ReleaseResponse: Codable, Identifiable {
     let release_date: String?
     let status: String
     let countdown: String
+    let apple_music_album_id: String?
+    let apple_music_url: String?
+    let spotify_album_id: String?
+    let spotify_url: String?
+
+    var catalogLinks: CatalogAlbumLinks {
+        CatalogAlbumLinks(
+            appleMusicAlbumId: apple_music_album_id,
+            appleMusicURL: apple_music_url,
+            spotifyAlbumId: spotify_album_id,
+            spotifyURL: spotify_url
+        )
+    }
 }
 
 struct FriendNowPlayingDTO: Codable {
@@ -1216,6 +1233,7 @@ class NetworkManager: ObservableObject {
     @Published var friendFeed: [FriendNowPlaying] = []
     @Published var discoveryReviews: [ReviewPost] = []
     @Published var friendsReviews: [ReviewPost] = []
+    @Published var isLoadingReleases = false
     @Published var isLoadingDiscoveryReviews = false
     @Published var isLoadingFriendsReviews = false
 
@@ -1281,15 +1299,29 @@ class NetworkManager: ObservableObject {
         }
     }
 
-    func fetchReleases() async {
-        var req = URLRequest(url: APIConfig.baseURL.appendingPathComponent("/releases"))
+    func fetchReleases(accessToken: String? = nil) async {
+        isLoadingReleases = true
+        defer { isLoadingReleases = false }
+        var req = URLRequest(
+            url: APIConfig.baseURL.appendingPathComponent("/releases"),
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 60
+        )
         req.httpMethod = "GET"
+        if let token = accessToken, !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        } else {
+            print("fetchReleases: missing access token; curated fallback only")
+        }
         do {
-            let (data, _) = try await URLSession.shared.data(for: req)
+            let (data, response) = try await URLSession.shared.data(for: req)
+            if let http = response as? HTTPURLResponse {
+                print("fetchReleases: status=\(http.statusCode) authed=\(!(accessToken ?? "").isEmpty)")
+            }
             let decoded = try JSONDecoder().decode([ReleaseResponse].self, from: data)
             self.releases = decoded
         } catch {
-            print("Error fetching data: \(error)")
+            print("Error fetching releases: \(error)")
         }
     }
 

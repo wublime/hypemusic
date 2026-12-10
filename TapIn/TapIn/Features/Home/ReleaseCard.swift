@@ -7,13 +7,39 @@ struct ReleaseCard: View {
     let artworkURL: String
     /// `yyyy-MM-dd` from API; countdown / OUT NOW copy is derived on-device.
     let releaseDateYYYYMMDD: String?
+    var catalogLinks: CatalogAlbumLinks = CatalogAlbumLinks(
+        appleMusicAlbumId: nil,
+        appleMusicURL: nil,
+        spotifyAlbumId: nil,
+        spotifyURL: nil
+    )
+    var preferredService: AppUser.FeedMusicService? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
     private var accent: Color { palette.accent }
 
+    private var canOpen: Bool {
+        catalogLinks.canOpen(preferredService: preferredService)
+    }
+
     var body: some View {
+        Button {
+            guard canOpen else { return }
+            Task {
+                await catalogLinks.open(preferredService: preferredService)
+            }
+        } label: {
+            cardContent
+        }
+        .buttonStyle(.plain)
+        .disabled(!canOpen)
+        .accessibilityAddTraits(canOpen ? .isButton : [])
+        .accessibilityHint(canOpen ? "Opens this album in your preferred music app" : "")
+    }
+
+    private var cardContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Artwork Section
             AsyncImage(url: URL(string: artworkURL)) { phase in
