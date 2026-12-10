@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>APIBaseURL</key>
-	<string>http://172.20.10.2:8000</string>
+	<string>https://hypemusic-production.up.railway.app</string>
 	<key>GoogleClientID</key>
 	<string>371420269303-n99me2l58gah3iltc8gm5jaq054nu5ua.apps.googleusercontent.com</string>
 	<key>CFBundleDisplayName</key>
