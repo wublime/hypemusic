@@ -24,6 +24,9 @@ struct FriendNowPlayingCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.appPalette) private var palette
 
+    /// Feed chrome sits on a dark blurred backdrop — always use light-on-dark text.
+    private var feedTextScheme: ColorScheme { .dark }
+
     private var vinylStyle: FeedVinylStyle {
         switch entry.playbackState {
         case .live: return .live
@@ -67,7 +70,7 @@ struct FriendNowPlayingCard: View {
                     Text("Paused")
                         .font(.system(size: 11, weight: .bold))
                         .tracking(1.2)
-                        .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.9))
+                        .foregroundColor(palette.secondaryText(for: feedTextScheme).opacity(0.9))
                         .padding(.top, 12)
                         .padding(.bottom, 4)
                 }
@@ -114,7 +117,7 @@ struct FriendNowPlayingCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(entry.username)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(palette.primaryText(for: colorScheme))
+                    .foregroundColor(palette.primaryText(for: feedTextScheme))
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
@@ -146,12 +149,12 @@ struct FriendNowPlayingCard: View {
             }
             Text(text)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.95))
+                .foregroundColor(palette.secondaryText(for: feedTextScheme).opacity(0.95))
                 .lineLimit(1)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(palette.card(for: colorScheme).opacity(0.6))
+        .background(Color.white.opacity(0.12))
         .clipShape(Capsule())
     }
 
@@ -159,20 +162,20 @@ struct FriendNowPlayingCard: View {
         VStack(spacing: 6) {
             Text(entry.songTitle)
                 .font(.system(size: 26, weight: .black))
-                .foregroundColor(palette.primaryText(for: colorScheme))
+                .foregroundColor(palette.primaryText(for: feedTextScheme))
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
 
             Text(entry.artistName)
                 .font(.system(size: 16, weight: .medium))
-                .foregroundColor(palette.secondaryText(for: colorScheme))
+                .foregroundColor(palette.secondaryText(for: feedTextScheme))
                 .multilineTextAlignment(.center)
                 .lineLimit(1)
 
             if let album = entry.albumTitle, !album.isEmpty {
                 Text(album)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.75))
+                    .foregroundColor(palette.secondaryText(for: feedTextScheme).opacity(0.75))
                     .multilineTextAlignment(.center)
                     .lineLimit(1)
             }

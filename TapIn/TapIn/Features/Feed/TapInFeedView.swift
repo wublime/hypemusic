@@ -120,13 +120,16 @@ struct TapInFeedView: View {
         }
     }
 
+    /// Feed overlays sit on dark media — keep text light regardless of app light/dark mode.
+    private var feedTextScheme: ColorScheme { .dark }
+
     private var feedHeader: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("TAP IN")
                     .font(.system(size: 11, weight: .black))
                     .tracking(1.5)
-                    .foregroundColor(palette.secondaryText(for: colorScheme))
+                    .foregroundColor(palette.secondaryText(for: feedTextScheme))
                 Spacer()
                 if listeningCount > 0 {
                     Text("\(listeningCount) listening")
@@ -138,11 +141,11 @@ struct TapInFeedView: View {
             if auth.currentUser == nil {
                 Text("Sign in to go live")
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.85))
+                    .foregroundColor(palette.secondaryText(for: feedTextScheme).opacity(0.85))
             } else if activeFeedService == nil {
                 Text(feedStatusSubtitle)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.85))
+                    .foregroundColor(palette.secondaryText(for: feedTextScheme).opacity(0.85))
             }
         }
     }
@@ -153,7 +156,7 @@ struct TapInFeedView: View {
             VStack(spacing: 6) {
                 ForEach(sortedItems) { entry in
                     Circle()
-                        .fill(entry.id == scrolledEntryId ? palette.accent : palette.secondaryText(for: colorScheme).opacity(0.35))
+                        .fill(entry.id == scrolledEntryId ? palette.accent : palette.secondaryText(for: feedTextScheme).opacity(0.35))
                         .frame(width: entry.id == scrolledEntryId ? 7 : 5, height: entry.id == scrolledEntryId ? 7 : 5)
                 }
             }
@@ -172,10 +175,10 @@ struct TapInFeedView: View {
                 Text("Swipe for more")
                     .font(.system(size: 12, weight: .semibold))
             }
-            .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.8))
+            .foregroundColor(palette.secondaryText(for: feedTextScheme).opacity(0.8))
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(palette.card(for: colorScheme).opacity(0.7))
+            .background(Color.white.opacity(0.12))
             .clipShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -193,21 +196,24 @@ struct TapInFeedView: View {
     }
 
     private func emptyState(width: CGFloat, height: CGFloat) -> some View {
-        VStack(spacing: 16) {
-            Spacer()
-            Image(systemName: "waveform.path")
-                .font(.system(size: 40, weight: .light))
-                .foregroundColor(palette.accent.opacity(0.7))
-            Text("Connect Spotify or Apple Music\nto show up here.")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(palette.secondaryText(for: colorScheme))
-                .multilineTextAlignment(.center)
-            Text("Invite friends — when they join, their live and recent listens appear in this feed.")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(palette.secondaryText(for: colorScheme).opacity(0.75))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            Spacer()
+        ZStack {
+            Color.black.opacity(0.92).ignoresSafeArea()
+            VStack(spacing: 16) {
+                Spacer()
+                Image(systemName: "waveform.path")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundColor(palette.accent.opacity(0.7))
+                Text("Connect Spotify or Apple Music\nto show up here.")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(palette.secondaryText(for: feedTextScheme))
+                    .multilineTextAlignment(.center)
+                Text("Invite friends — when they join, their live and recent listens appear in this feed.")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(palette.secondaryText(for: feedTextScheme).opacity(0.75))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+                Spacer()
+            }
         }
         .frame(width: width, height: height)
     }

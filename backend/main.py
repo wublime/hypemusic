@@ -671,7 +671,17 @@ def _feed_row(
 
 
 BACKEND_DIR = Path(__file__).resolve().parent
-UPLOADS_DIR = BACKEND_DIR / "uploads"
+
+
+def _resolve_uploads_dir() -> Path:
+    """Avatar files need durable storage (Railway Volume). Override with UPLOADS_DIR."""
+    raw = (os.environ.get("UPLOADS_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    return BACKEND_DIR / "uploads"
+
+
+UPLOADS_DIR = _resolve_uploads_dir()
 AVATARS_DIR = UPLOADS_DIR / "avatars"
 MAX_AVATAR_BYTES = 5 * 1024 * 1024
 ALLOWED_AVATAR_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
@@ -711,6 +721,12 @@ _ensure_avatar_dirs()
 app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 
 
+@app.get("/health")
+def health() -> dict[str, str]:
+    """Liveness probe for Railway / load balancers."""
+    return {"status": "ok"}
+
+
 def _release_to_api_dict(r: Release) -> dict:
     return {
         "title": r.title,
@@ -729,26 +745,37 @@ def _release_to_api_dict(r: Release) -> dict:
 
 @app.get("/releases")
 def get_releases(
+    scope: str = "auto",
     db: Session = Depends(get_db),
     current_user: User | None = Depends(get_optional_current_user),
 ):
     """DROPPING SOON carousel.
 
-    Signed-in users with artist follows see upcoming full albums (Apple
-    ``releaseDate``, including expected prerelease dates) for those artists.
-    Signed-out users, or signed-in users with no follows, see a trending
-    upcoming list (seed popular artists). Last resort: curated ``releases``.
+    ``scope``:
+    - ``auto`` — followed artists when available, else trending, else curated
+    - ``following`` — only artists the user follows (may be empty)
+    - ``popular`` — trending upcoming from seed/popular artists
     """
+    mode = (scope or "auto").strip().lower()
+    if mode not in {"auto", "following", "popular"}:
+        mode = "auto"
+
     payload: list[dict] = []
-    if current_user is not None:
-        followed = upcoming_releases.followed_artists(db, current_user.id)
-        if followed:
+
+    if mode == "following":
+        if current_user is not None:
             payload = upcoming_releases.list_upcoming_for_user(db, current_user.id)
-
-    if not payload:
+    elif mode == "popular":
         payload = upcoming_releases.list_trending_upcoming(db)
+    else:
+        if current_user is not None:
+            followed = upcoming_releases.followed_artists(db, current_user.id)
+            if followed:
+                payload = upcoming_releases.list_upcoming_for_user(db, current_user.id)
+        if not payload:
+            payload = upcoming_releases.list_trending_upcoming(db)
 
-    if not payload:
+    if not payload and mode != "following":
         rows = db.scalars(select(Release).order_by(Release.id)).all()
         payload = [_release_to_api_dict(r) for r in rows]
 
@@ -2047,4 +2074,5 @@ def search_songs(query: str):
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run(app, host="0.0.0.0", port=port)

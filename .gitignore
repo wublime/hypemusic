@@ -9,6 +9,9 @@ backend/.venv/
 **/__pycache__/
 **/*.py[cod]
 
+# Xcode local build products
+TapIn/DerivedData/
+
 # Secrets anywhere in the tree
 .env
 **/.env

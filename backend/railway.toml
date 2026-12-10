@@ -1,0 +1,12 @@
+# Root directory for this service must be `backend/` in the Railway UI
+# (Settings → Root Directory → backend).
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5

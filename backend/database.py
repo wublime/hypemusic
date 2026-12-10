@@ -3,9 +3,28 @@ import os
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL",
-    "postgresql+psycopg://wub@localhost:5432/tap_in",
+
+def _normalize_database_url(url: str) -> str:
+    """Accept Railway/Heroku-style URLs and force the psycopg driver.
+
+    Providers often inject ``postgres://`` or ``postgresql://``. SQLAlchemy 2
+    with ``psycopg`` (v3) needs ``postgresql+psycopg://``.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return raw
+    if raw.startswith("postgres://"):
+        raw = "postgresql://" + raw[len("postgres://") :]
+    if raw.startswith("postgresql://") and "+psycopg" not in raw.split("://", 1)[0]:
+        raw = "postgresql+psycopg://" + raw[len("postgresql://") :]
+    return raw
+
+
+DATABASE_URL = _normalize_database_url(
+    os.environ.get(
+        "DATABASE_URL",
+        "postgresql+psycopg://wub@localhost:5432/tap_in",
+    )
 )
 
 

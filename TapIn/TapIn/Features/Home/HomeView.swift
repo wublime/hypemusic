@@ -8,6 +8,8 @@ struct HomeView: View {
     @Environment(\.appPalette) private var palette
     @State private var showRequestDropSheet = false
     @State private var pinReviewsHeader = false
+    /// `popular` or `following` — persisted so the carousel mode sticks.
+    @AppStorage("droppingSoonScope") private var droppingSoonScope = "popular"
 
     private var accent: Color { palette.accent }
 
@@ -56,22 +58,37 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.15), value: pinReviewsHeader)
         .refreshable {
             async let releases: Void = networkManager.fetchReleases(
-                accessToken: auth.accessToken
+                accessToken: auth.accessToken,
+                scope: droppingSoonScope
             )
             async let reviews: Void = networkManager.fetchAllReviewFeeds(
                 accessToken: auth.accessToken
             )
             _ = await (releases, reviews)
         }
-        .task(id: auth.accessToken) {
-            await networkManager.fetchReleases(accessToken: auth.accessToken)
+        .task(id: "\(auth.accessToken ?? "")|\(droppingSoonScope)") {
+            await networkManager.fetchReleases(
+                accessToken: auth.accessToken,
+                scope: droppingSoonScope
+            )
             if networkManager.discoveryReviews.isEmpty && networkManager.friendsReviews.isEmpty {
                 await networkManager.fetchAllReviewFeeds(accessToken: auth.accessToken)
             }
         }
         .onAppear {
             Task {
-                await networkManager.fetchReleases(accessToken: auth.accessToken)
+                await networkManager.fetchReleases(
+                    accessToken: auth.accessToken,
+                    scope: droppingSoonScope
+                )
+            }
+        }
+        .onChange(of: droppingSoonScope) { _, scope in
+            Task {
+                await networkManager.fetchReleases(
+                    accessToken: auth.accessToken,
+                    scope: scope
+                )
             }
         }
         .onChange(of: discoveryFriendsMode) { _, mode in
@@ -91,7 +108,7 @@ struct HomeView: View {
     }
 
     private var droppingThisWeekSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("DROPPING SOON")
                     .font(.system(size: 11, weight: .black))
@@ -113,6 +130,9 @@ struct HomeView: View {
             }
             .padding(.horizontal, 16)
 
+            DroppingSoonModeToggle(mode: $droppingSoonScope)
+                .padding(.horizontal, 16)
+
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
                     if networkManager.isLoadingReleases && networkManager.releases.isEmpty {
@@ -120,10 +140,10 @@ struct HomeView: View {
                             .tint(palette.accent)
                             .frame(width: 150, height: 200)
                     } else if networkManager.releases.isEmpty {
-                        Text("No upcoming drops right now. Pull to refresh.")
+                        Text(droppingSoonEmptyCopy)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundColor(palette.secondaryText(for: colorScheme))
-                            .frame(width: 220, height: 200, alignment: .leading)
+                            .frame(width: 240, height: 200, alignment: .leading)
                     } else {
                         ForEach(networkManager.releases) { release in
                             ReleaseCard(
@@ -147,6 +167,13 @@ struct HomeView: View {
         .padding(.bottom, 8)
     }
 
+    private var droppingSoonEmptyCopy: String {
+        if droppingSoonScope == "following" {
+            return "Follow artists to see their upcoming drops here."
+        }
+        return "No upcoming drops right now. Pull to refresh."
+    }
+
     private var reviewsPinnedHeader: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("RECENT REVIEWS")
@@ -159,7 +186,7 @@ struct HomeView: View {
                 .padding(.horizontal, 16)
         }
         .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             VStack(spacing: 0) {
@@ -214,6 +241,7 @@ struct HomeView: View {
             }
         }
         .padding(.horizontal, 16)
+        .padding(.top, 14)
         .padding(.bottom, 32)
     }
 
