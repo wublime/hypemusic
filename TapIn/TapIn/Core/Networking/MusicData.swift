@@ -1299,11 +1299,18 @@ class NetworkManager: ObservableObject {
         }
     }
 
-    func fetchReleases(accessToken: String? = nil) async {
+    /// - Parameter scope: `auto`, `popular`, or `following` (matches backend `/releases?scope=`).
+    func fetchReleases(accessToken: String? = nil, scope: String = "auto") async {
         isLoadingReleases = true
         defer { isLoadingReleases = false }
-        var req = URLRequest(
+        var components = URLComponents(
             url: APIConfig.baseURL.appendingPathComponent("/releases"),
+            resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [URLQueryItem(name: "scope", value: scope)]
+        guard let url = components?.url else { return }
+        var req = URLRequest(
+            url: url,
             cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: 60
         )
@@ -1311,12 +1318,12 @@ class NetworkManager: ObservableObject {
         if let token = accessToken, !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         } else {
-            print("fetchReleases: missing access token; curated fallback only")
+            print("fetchReleases: missing access token; curated/popular fallback only")
         }
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             if let http = response as? HTTPURLResponse {
-                print("fetchReleases: status=\(http.statusCode) authed=\(!(accessToken ?? "").isEmpty)")
+                print("fetchReleases: status=\(http.statusCode) scope=\(scope) authed=\(!(accessToken ?? "").isEmpty)")
             }
             let decoded = try JSONDecoder().decode([ReleaseResponse].self, from: data)
             self.releases = decoded

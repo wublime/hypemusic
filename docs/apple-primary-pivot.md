@@ -91,11 +91,14 @@ The worker uses the same discography pipeline as the artist page:
 
 ## DROPPING SOON carousel
 
-`GET /releases` (auth optional):
+`GET /releases` (auth optional), query `scope`:
 
-- **Signed in + follows** — upcoming full albums for artists the user follows (`notify_on_release`), using Apple `releaseDate` (including expected prerelease dates) within `UPCOMING_RELEASE_WINDOW_DAYS` (default 21). Stale followed artists are synced from Apple on demand (capped).
-- **No follows / signed out** — trending upcoming from a seed list of popular Apple artists (`UPCOMING_TRENDING_LIMIT`, default 8).
-- **Last resort** — curated `releases` table if Apple/catalog has nothing in-window.
+- **`following`** — only upcoming albums for artists the user follows (`notify_on_release`).
+- **`popular`** — trending upcoming from a seed list of popular Apple artists (`UPCOMING_TRENDING_LIMIT`, default 8).
+- **`auto`** (default) — followed when available, else trending.
+- **Last resort** (not for `following`) — curated `releases` table if Apple/catalog has nothing in-window.
+
+iOS Home uses a compact **Popular / Following** toggle bound to `scope`.
 
 Alerts still fire only for releases dated **today or earlier**; future dates feed the carousel, not push alerts.
 

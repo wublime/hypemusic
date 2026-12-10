@@ -729,26 +729,37 @@ def _release_to_api_dict(r: Release) -> dict:
 
 @app.get("/releases")
 def get_releases(
+    scope: str = "auto",
     db: Session = Depends(get_db),
     current_user: User | None = Depends(get_optional_current_user),
 ):
     """DROPPING SOON carousel.
 
-    Signed-in users with artist follows see upcoming full albums (Apple
-    ``releaseDate``, including expected prerelease dates) for those artists.
-    Signed-out users, or signed-in users with no follows, see a trending
-    upcoming list (seed popular artists). Last resort: curated ``releases``.
+    ``scope``:
+    - ``auto`` — followed artists when available, else trending, else curated
+    - ``following`` — only artists the user follows (may be empty)
+    - ``popular`` — trending upcoming from seed/popular artists
     """
+    mode = (scope or "auto").strip().lower()
+    if mode not in {"auto", "following", "popular"}:
+        mode = "auto"
+
     payload: list[dict] = []
-    if current_user is not None:
-        followed = upcoming_releases.followed_artists(db, current_user.id)
-        if followed:
+
+    if mode == "following":
+        if current_user is not None:
             payload = upcoming_releases.list_upcoming_for_user(db, current_user.id)
-
-    if not payload:
+    elif mode == "popular":
         payload = upcoming_releases.list_trending_upcoming(db)
+    else:
+        if current_user is not None:
+            followed = upcoming_releases.followed_artists(db, current_user.id)
+            if followed:
+                payload = upcoming_releases.list_upcoming_for_user(db, current_user.id)
+        if not payload:
+            payload = upcoming_releases.list_trending_upcoming(db)
 
-    if not payload:
+    if not payload and mode != "following":
         rows = db.scalars(select(Release).order_by(Release.id)).all()
         payload = [_release_to_api_dict(r) for r in rows]
 

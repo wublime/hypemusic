@@ -66,7 +66,8 @@ struct ContentView: View {
             }
             .task {
                 async let releases: Void = networkManager.fetchReleases(
-                    accessToken: auth.accessToken
+                    accessToken: auth.accessToken,
+                    scope: UserDefaults.standard.string(forKey: "droppingSoonScope") ?? "popular"
                 )
                 async let reviews: Void = networkManager.fetchAllReviewFeeds(
                     accessToken: auth.accessToken

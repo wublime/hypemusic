@@ -135,8 +135,8 @@ private struct FeedActionButton: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 4)
             .padding(.vertical, 12)
-            .foregroundColor(isActive ? palette.accent : palette.secondaryText(for: colorScheme))
-            .background(palette.card(for: colorScheme).opacity(0.85))
+            .foregroundColor(isActive ? palette.accent : palette.secondaryText(for: .dark))
+            .background(Color.white.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
