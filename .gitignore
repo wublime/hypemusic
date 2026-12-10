@@ -11,6 +11,9 @@ backend/.venv/
 
 # Xcode local build products
 TapIn/DerivedData/
+TapIn/build/
+*.xcarchive
+*.ipa
 
 # Secrets anywhere in the tree
 .env

@@ -222,6 +222,7 @@ struct FriendNowPlayingCompact: View {
     }
 }
 
+#if DEBUG
 #Preview("Reel card") {
     ZStack {
         AppPalette(preference: .tapIn).background(for: .dark).ignoresSafeArea()
@@ -245,3 +246,4 @@ struct FriendNowPlayingCompact: View {
             .padding(20)
     }
 }
+#endif
